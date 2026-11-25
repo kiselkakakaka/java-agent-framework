@@ -1,16 +1,19 @@
 package dev.kiselka.agent.agent;
 
+import dev.kiselka.agent.clarify.ClarificationStore;
+import dev.kiselka.agent.clarify.PendingClarification;
 import dev.kiselka.agent.llm.ChatMessage;
 import dev.kiselka.agent.llm.LlmClient;
 import dev.kiselka.agent.llm.LlmException;
 import dev.kiselka.agent.llm.LlmOptions;
 import dev.kiselka.agent.memory.ConversationMemory;
 import dev.kiselka.agent.parsing.ArgumentParser;
-import dev.kiselka.agent.parsing.MissingArgumentsException;
+import dev.kiselka.agent.parsing.ParseResult;
 import dev.kiselka.agent.router.RoutingDecision;
 import dev.kiselka.agent.router.SkillRouter;
 import dev.kiselka.agent.skill.Skill;
 import dev.kiselka.agent.skill.SkillContext;
+import dev.kiselka.agent.skill.SkillParameter;
 import dev.kiselka.agent.skill.SkillResult;
 import dev.kiselka.agent.skill.prompt.PromptSkill;
 import org.slf4j.Logger;
@@ -19,37 +22,52 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
- * Конвейер обработки одного сообщения:
+ * Конвейер обработки одного сообщения с циклом уточнения:
  * <pre>
- * сообщение → роутер (LLM) → парсер аргументов (LLM) → навык (код или LLM) → ответ
- *                  └──── не подошло ────→ обычный ассистент (LLM)
+ * сообщение → роутер (LLM) → парсер аргументов (LLM) → навык (код или LLM) → ответ + саджесты
+ *                 │                └─ не хватает данных → дозапрос → (ждём ответ)
+ *                 │                        ↑ следующее сообщение сессии продолжает сбор
+ *                 └─ не подошло → обычный ассистент (LLM)
  * </pre>
- * Каждый шаг логируется, сбои превращаются в понятный ответ пользователю,
- * а не в 500-ку. История диалога пишется в память до и после обработки.
+ * Незавершённый сбор хранится в {@link ClarificationStore}: пользователь отвечает
+ * в несколько ходов, агент докапливает параметры, уважает лимит попыток и команду отмены.
+ * Сбои LLM превращаются в понятный ответ, а не в 500-ку.
  */
 @Component
 public class AgentOrchestrator {
 
     private static final Logger log = LoggerFactory.getLogger(AgentOrchestrator.class);
 
+    private static final List<String> CANCEL_PHRASES =
+            List.of("отмена", "отмени", "отменить", "стоп", "забудь", "не надо", "cancel");
+
     private final SkillRouter router;
     private final ArgumentParser parser;
     private final dev.kiselka.agent.skill.SkillRegistry registry;
     private final ConversationMemory memory;
+    private final ClarificationStore clarifyStore;
+    private final ClarifyProperties clarifyProps;
+    private final SuggestionsService suggestions;
     private final LlmClient llm;
     private final AssistantProperties assistantProps;
 
     public AgentOrchestrator(SkillRouter router, ArgumentParser parser,
                              dev.kiselka.agent.skill.SkillRegistry registry,
-                             ConversationMemory memory, LlmClient llm,
-                             AssistantProperties assistantProps) {
+                             ConversationMemory memory, ClarificationStore clarifyStore,
+                             ClarifyProperties clarifyProps, SuggestionsService suggestions,
+                             LlmClient llm, AssistantProperties assistantProps) {
         this.router = router;
         this.parser = parser;
         this.registry = registry;
         this.memory = memory;
+        this.clarifyStore = clarifyStore;
+        this.clarifyProps = clarifyProps;
+        this.suggestions = suggestions;
         this.llm = llm;
         this.assistantProps = assistantProps;
     }
@@ -59,48 +77,122 @@ public class AgentOrchestrator {
         memory.append(sessionId, ChatMessage.user(userMessage));
         List<ChatMessage> history = memory.history(sessionId);
 
-        String answer;
-        AgentAnswer.Meta meta;
+        AgentAnswer answer;
         try {
-            RoutingDecision decision = router.route(userMessage, history);
-            if (decision.isNone()) {
-                answer = directAnswer(history);
-                meta = meta("assistant", "assistant", decision.confidence(), Map.of(), false, start);
-            } else {
-                Skill skill = registry.byName(decision.skill()).orElseThrow();
-                SkillOutcome outcome = runSkill(skill, userMessage, history, decision, start);
-                answer = outcome.answer();
-                meta = outcome.meta();
-            }
+            Optional<PendingClarification> pending = clarifyStore.get(sessionId);
+            answer = pending
+                    .map(p -> resumePending(p, sessionId, userMessage, history, start))
+                    .orElseGet(() -> routeNew(sessionId, userMessage, history, start));
         } catch (LlmException e) {
             log.warn("LLM недоступна: {}", e.getMessage());
-            answer = "LLM сейчас недоступна: " + e.getMessage();
-            meta = meta("error", "error", null, Map.of(), false, start);
+            answer = new AgentAnswer("LLM сейчас недоступна: " + e.getMessage(),
+                    AgentAnswer.Meta.error(elapsed(start)));
         }
 
-        memory.append(sessionId, ChatMessage.assistant(answer));
-        return new AgentAnswer(answer, meta);
+        memory.append(sessionId, ChatMessage.assistant(answer.answer()));
+        return answer;
     }
 
-    private SkillOutcome runSkill(Skill skill, String userMessage,
-                                  List<ChatMessage> history, RoutingDecision decision, long start) {
-        String skillType = skill instanceof PromptSkill ? "prompt" : "code";
-        log.info("Запрос уходит навыку '{}' ({})", skill.name(), skillType);
+    private AgentAnswer routeNew(String sessionId, String userMessage,
+                                 List<ChatMessage> history, long start) {
+        RoutingDecision decision = router.route(userMessage, history);
+        if (decision.isNone()) {
+            String answer = directAnswer(history);
+            return new AgentAnswer(answer, AgentAnswer.Meta.assistant(
+                    decision.confidence(), suggestions.suggest(userMessage, answer), elapsed(start)));
+        }
+        Skill skill = registry.byName(decision.skill()).orElse(null);
+        if (skill == null) {
+            log.warn("Роутер выбрал '{}', но навыка нет в реестре — отвечаю как ассистент", decision.skill());
+            String answer = directAnswer(history);
+            return new AgentAnswer(answer, AgentAnswer.Meta.assistant(
+                    decision.confidence(), suggestions.suggest(userMessage, answer), elapsed(start)));
+        }
+        return runSkill(skill, sessionId, userMessage, history, Map.of(), decision.confidence(), start);
+    }
 
-        Map<String, Object> arguments;
-        try {
-            arguments = parser.parseArguments(skill, userMessage);
-        } catch (MissingArgumentsException e) {
-            log.info("Навык '{}': не хватает аргументов {}", skill.name(), e.missing());
-            String answer = "Чтобы выполнить навык «" + skill.name() + "», не хватает данных: "
-                    + String.join(", ", e.missing()) + ". Уточни, пожалуйста.";
-            return new SkillOutcome(answer, meta(skill.name(), skillType, decision.confidence(), Map.of(), true, start));
+    /** Продолжение незавершённого сбора данных: ответ пользователя докапывает параметры. */
+    private AgentAnswer resumePending(PendingClarification pending, String sessionId, String userMessage,
+                                      List<ChatMessage> history, long start) {
+        if (isCancelRequest(userMessage)) {
+            clarifyStore.clear(sessionId);
+            log.info("Пользователь отменил уточнение по '{}'", pending.skillName());
+            String answer = "Хорошо, отменил сбор данных по «" + pending.skillName()
+                    + "». Спрашивай что-нибудь другое.";
+            return new AgentAnswer(answer, AgentAnswer.Meta.cancelled(
+                    pending.skillName(), suggestions.suggest(userMessage, answer), elapsed(start)));
         }
 
-        SkillResult result = skill.execute(new SkillContext(userMessage, arguments, history));
-        return new SkillOutcome(
-                result.text(),
-                meta(skill.name(), skillType, decision.confidence(), arguments, false, start));
+        Skill skill = registry.byName(pending.skillName()).orElse(null);
+        if (skill == null) {
+            log.warn("Навык '{}' пропал из реестра во время уточнения — отдаю запрос ассистенту", pending.skillName());
+            clarifyStore.clear(sessionId);
+            String answer = directAnswer(history);
+            return new AgentAnswer(answer, AgentAnswer.Meta.assistant(
+                    null, suggestions.suggest(userMessage, answer), elapsed(start)));
+        }
+
+        ParseResult result = parser.parseArguments(skill, userMessage, pending.collected());
+        if (result.isComplete()) {
+            clarifyStore.clear(sessionId);
+            log.info("Уточнение по '{}': все данные собраны за {} попыток", skill.name(), pending.attempts() + 1);
+            return executeSkill(skill, sessionId, userMessage, history,
+                    result.arguments(), pending.confidence(), start);
+        }
+
+        int nextAttempt = pending.attempts() + 1;
+        if (nextAttempt > clarifyProps.maxAttempts()) {
+            clarifyStore.clear(sessionId);
+            log.info("Уточнение по '{}': лимит попыток исчерпан, отменяю", skill.name());
+            String answer = "Данные так и не собраны (" + String.join(", ", result.missing())
+                    + "). Отменяю уточнение по «" + skill.name() + "» — попробуй начать заново.";
+            return new AgentAnswer(answer, AgentAnswer.Meta.cancelled(
+                    skill.name(), suggestions.suggest(userMessage, answer), elapsed(start)));
+        }
+
+        clarifyStore.save(new PendingClarification(sessionId, skill.name(), pending.originalMessage(),
+                result.arguments(), nextAttempt, pending.confidence()));
+        return clarificationQuestion(skill, result.missing(), nextAttempt, pending.confidence(), start);
+    }
+
+    private AgentAnswer runSkill(Skill skill, String sessionId, String userMessage,
+                                 List<ChatMessage> history, Map<String, Object> collected,
+                                 double confidence, long start) {
+        ParseResult result = parser.parseArguments(skill, userMessage, collected);
+        if (!result.isComplete()) {
+            log.info("Навык '{}': не хватает {}, запускаю дозапрос", skill.name(), result.missing());
+            clarifyStore.save(new PendingClarification(sessionId, skill.name(), userMessage,
+                    result.arguments(), 1, confidence));
+            return clarificationQuestion(skill, result.missing(), 1, confidence, start);
+        }
+        return executeSkill(skill, sessionId, userMessage, history, result.arguments(), confidence, start);
+    }
+
+    private AgentAnswer executeSkill(Skill skill, String sessionId, String userMessage,
+                                     List<ChatMessage> history, Map<String, Object> arguments,
+                                     double confidence, long start) {
+        String skillType = skill instanceof PromptSkill ? "prompt" : "code";
+        log.info("Запрос уходит навыку '{}' ({})", skill.name(), skillType);
+        SkillResult result = skill.execute(new SkillContext(sessionId, userMessage, arguments, history));
+        return new AgentAnswer(result.text(), AgentAnswer.Meta.skill(
+                skill.name(), skillType, confidence, arguments,
+                suggestions.suggest(userMessage, result.text()), elapsed(start)));
+    }
+
+    /** Уточняющий вопрос: чипы-подсказки собираются из примеров недостающих параметров. */
+    private AgentAnswer clarificationQuestion(Skill skill, List<String> missing, int attempt,
+                                              double confidence, long start) {
+        log.info("Навык '{}': не хватает {}, попытка {} из {}", skill.name(), missing, attempt,
+                clarifyProps.maxAttempts());
+        String answer = "Чтобы выполнить навык «" + skill.name() + "», не хватает данных: "
+                + String.join(", ", missing) + ". Уточни, пожалуйста.";
+        List<String> hints = skill.parameters().stream()
+                .filter(p -> missing.contains(p.name()))
+                .map(SkillParameter::example)
+                .filter(e -> e != null && !e.isBlank())
+                .toList();
+        return new AgentAnswer(answer, AgentAnswer.Meta.clarification(
+                skill.name(), confidence, missing, hints, elapsed(start)));
     }
 
     private String directAnswer(List<ChatMessage> history) {
@@ -110,12 +202,12 @@ public class AgentOrchestrator {
         return llm.complete(messages, LlmOptions.of(0.3));
     }
 
-    private AgentAnswer.Meta meta(String skill, String type, Double confidence,
-                                  Map<String, Object> arguments, boolean clarified, long start) {
-        return new AgentAnswer.Meta(skill, type, confidence, arguments, clarified,
-                System.currentTimeMillis() - start);
+    private boolean isCancelRequest(String userMessage) {
+        String lower = userMessage.toLowerCase(Locale.ROOT).trim();
+        return CANCEL_PHRASES.stream().anyMatch(lower::contains);
     }
 
-    private record SkillOutcome(String answer, AgentAnswer.Meta meta) {
+    private long elapsed(long start) {
+        return System.currentTimeMillis() - start;
     }
 }

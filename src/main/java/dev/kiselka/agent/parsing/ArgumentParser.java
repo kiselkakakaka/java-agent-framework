@@ -18,8 +18,10 @@ import java.util.Map;
 
 /**
  * Извлечение аргументов навыка из естественного языка через LLM.
- * Схема аргументов берётся у навыка, значения возвращаются строгим JSON,
- * обязательные поля валидируются — недостающее превращается в запрос на уточнение.
+ * <p>
+ * Возвращает {@link ParseResult}: собранные аргументы + список недостающих
+ * обязательных. Умеет докапливать значения в несколько ходов — уже собранные
+ * аргументы передаются повторным вызовом и помечаются в промпте как известные.
  */
 @Component
 public class ArgumentParser {
@@ -35,6 +37,7 @@ public class ArgumentParser {
             Правила:
             - Верни ТОЛЬКО JSON-объект вида {"имя_аргумента": значение} без пояснений и markdown.
             - Типы значений: string, number, boolean — как указано в схеме.
+            - Аргументы с пометкой [уже известно] извлекать не нужно — они собраны ранее.
             - Необязательный аргумент, которого нет в сообщении, просто не включай в JSON.
             - ОБЯЗАТЕЛЬНЫЙ аргумент, которого нет в сообщении, не выдумывай.""";
 
@@ -46,64 +49,81 @@ public class ArgumentParser {
         this.mapper = mapper;
     }
 
-    /**
-     * Возвращает аргументы навыка, извлечённые из сообщения пользователя.
-     *
-     * @throws MissingArgumentsException если не хватает обязательных аргументов
-     */
-    public Map<String, Object> parseArguments(Skill skill, String userMessage) {
-        List<SkillParameter> params = skill.parameters();
-        if (params.isEmpty()) {
-            return Map.of();
-        }
+    public ParseResult parseArguments(Skill skill, String userMessage) {
+        return parseArguments(skill, userMessage, Map.of());
+    }
 
-        StringBuilder schema = new StringBuilder();
-        for (SkillParameter p : params) {
-            schema.append("- ").append(p.name()).append(" (").append(p.type()).append(", ")
-                    .append(p.required() ? "ОБЯЗАТЕЛЬНЫЙ" : "необязательный").append(")")
-                    .append(p.description().isBlank() ? "" : ": " + p.description())
-                    .append('\n');
+    /**
+     * @param alreadyCollected аргументы, собранные в предыдущих ходах уточнения
+     */
+    public ParseResult parseArguments(Skill skill, String userMessage, Map<String, Object> alreadyCollected) {
+        List<SkillParameter> params = skill.parameters();
+        Map<String, Object> collected = alreadyCollected == null ? Map.of() : alreadyCollected;
+        if (params.isEmpty()) {
+            return new ParseResult(Map.copyOf(collected), List.of());
         }
 
         String raw = llm.complete(
                 List.of(
-                        ChatMessage.system(SYSTEM_PROMPT.formatted(skill.name(), schema)),
+                        ChatMessage.system(SYSTEM_PROMPT.formatted(skill.name(), describeSchema(params, collected))),
                         ChatMessage.user(userMessage)),
                 LlmOptions.of(0.1));
 
-        Map<String, Object> parsed = readJson(raw);
-        Map<String, Object> filtered = filterBySchema(parsed, params);
+        Map<String, Object> extracted = readJsonQuietly(raw);
+        Map<String, Object> merged = merge(collected, extracted, params);
         List<String> missing = params.stream()
                 .filter(SkillParameter::required)
-                .filter(p -> !filtered.containsKey(p.name()))
+                .filter(p -> !merged.containsKey(p.name()))
                 .map(SkillParameter::name)
                 .toList();
-        if (!missing.isEmpty()) {
-            throw new MissingArgumentsException(skill.name(), missing);
-        }
 
-        log.debug("Навык '{}': аргументы {}", skill.name(), filtered);
-        return filtered;
+        log.debug("Навык '{}': аргументы {}, не хватает {}", skill.name(), merged, missing);
+        return new ParseResult(Map.copyOf(merged), missing);
     }
 
-    private Map<String, Object> readJson(String raw) {
+    private String describeSchema(List<SkillParameter> params, Map<String, Object> collected) {
+        StringBuilder sb = new StringBuilder();
+        for (SkillParameter p : params) {
+            sb.append("- ").append(p.name()).append(" (").append(p.type()).append(", ")
+                    .append(p.required() ? "ОБЯЗАТЕЛЬНЫЙ" : "необязательный").append(')');
+            if (p.description() != null && !p.description().isBlank()) {
+                sb.append(": ").append(p.description());
+            }
+            if (collected.containsKey(p.name())) {
+                sb.append(" [уже известно: ").append(collected.get(p.name())).append(']');
+            } else if (p.example() != null && !p.example().isBlank()) {
+                sb.append(" [пример: ").append(p.example()).append(']');
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** Мусорный ответ LLM не роняет диалог: считаем, что новых значений нет. */
+    private Map<String, Object> readJsonQuietly(String raw) {
         try {
             return mapper.readValue(JsonUtils.extractJson(raw), new TypeReference<>() {
             });
         } catch (Exception e) {
-            throw new IllegalStateException("LLM вернула нечитаемые аргументы: " + e.getMessage(), e);
+            log.warn("LLM вернула нечитаемые аргументы: {}", e.getMessage());
+            return Map.of();
         }
     }
 
-    private Map<String, Object> filterBySchema(Map<String, Object> parsed, List<SkillParameter> params) {
-        Map<String, Object> result = new LinkedHashMap<>();
+    private Map<String, Object> merge(Map<String, Object> collected,
+                                      Map<String, Object> extracted,
+                                      List<SkillParameter> params) {
+        Map<String, Object> merged = new LinkedHashMap<>(collected);
         for (SkillParameter p : params) {
-            Object value = parsed.get(p.name());
+            if (collected.containsKey(p.name())) {
+                continue;
+            }
+            Object value = extracted.get(p.name());
             if (value == null || (value instanceof String s && s.isBlank())) {
                 continue;
             }
-            result.put(p.name(), value);
+            merged.put(p.name(), value);
         }
-        return result;
+        return merged;
     }
 }

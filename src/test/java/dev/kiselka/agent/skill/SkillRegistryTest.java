@@ -24,7 +24,7 @@ class SkillRegistryTest {
             new SkillProperties.PromptSkillDefinition(
                     "summarize",
                     "Кратко пересказывает длинный текст",
-                    List.of(new SkillProperties.ParameterDefinition("text", "string", "Текст", true)),
+                    List.of(new SkillProperties.ParameterDefinition("text", "string", "Текст", true, null)),
                     "Перескажи текст:\n{text}")));
 
     @Test
@@ -58,7 +58,8 @@ class SkillRegistryTest {
         DynamicPromptSkill skill = (DynamicPromptSkill) registry.byName("summarize").orElseThrow();
 
         SkillResult result = skill.execute(new SkillContext(
-                "перескажи", Map.of("text", "абракадабра"), List.of(ChatMessage.user("перескажи"))));
+                "test-session", "перескажи", Map.of("text", "абракадабра"),
+                List.of(ChatMessage.user("перескажи"))));
 
         assertThat(result.text()).isEqualTo("Итог: суть текста.");
         @SuppressWarnings("unchecked")

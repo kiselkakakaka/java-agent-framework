@@ -1,0 +1,157 @@
+package dev.kiselka.agent.agent;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.kiselka.agent.clarify.InMemoryClarificationStore;
+import dev.kiselka.agent.llm.LlmClient;
+import dev.kiselka.agent.memory.InMemoryConversationMemory;
+import dev.kiselka.agent.memory.MemoryProperties;
+import dev.kiselka.agent.parsing.ArgumentParser;
+import dev.kiselka.agent.parsing.ParseResult;
+import dev.kiselka.agent.router.RoutingDecision;
+import dev.kiselka.agent.router.SkillRouter;
+import dev.kiselka.agent.skill.SkillProperties;
+import dev.kiselka.agent.skill.SkillRegistry;
+import dev.kiselka.agent.skill.builtin.DemoOrderSkill;
+import dev.kiselka.agent.skill.builtin.EchoSkill;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Сценарии конвейера: дозапрос → докапывание в несколько ходов → выполнение,
+ * отмена по команде, лимит попыток, фолбэк на ассистента с саджестами.
+ */
+class AgentOrchestratorTest {
+
+    private static final String SESSION = "s1";
+
+    private final LlmClient llm = Mockito.mock(LlmClient.class);
+    private final SkillRouter router = Mockito.mock(SkillRouter.class);
+    private final ArgumentParser parser = Mockito.mock(ArgumentParser.class);
+    private final SuggestionsService suggestions = Mockito.mock(SuggestionsService.class);
+    private final EchoSkill echo = new EchoSkill();
+    private final DemoOrderSkill demoOrder = new DemoOrderSkill();
+    private final SkillRegistry registry = new SkillRegistry(
+            List.of(echo, demoOrder), new SkillProperties(List.of()), llm);
+    private final InMemoryClarificationStore clarifyStore = new InMemoryClarificationStore();
+    private final AgentOrchestrator agent = new AgentOrchestrator(
+            router, parser, registry, new InMemoryConversationMemory(new MemoryProperties(20)),
+            clarifyStore, new ClarifyProperties(2), suggestions, llm,
+            new AssistantProperties("Ты ассистент"));
+
+    @Test
+    void asksClarificationAndStoresPendingRequest() {
+        when(router.route(eq("оформи заявку"), anyList())).thenReturn(new RoutingDecision("echo", 0.9));
+        when(parser.parseArguments(eq(echo), eq("оформи заявку"), eq(Map.of())))
+                .thenReturn(new ParseResult(Map.of(), List.of("text")));
+
+        AgentAnswer answer = agent.handle(SESSION, "оформи заявку");
+
+        assertThat(answer.answer()).contains("не хватает").contains("text");
+        assertThat(answer.meta().clarified()).isTrue();
+        assertThat(answer.meta().missing()).containsExactly("text");
+        assertThat(clarifyStore.get(SESSION)).isPresent();
+        assertThat(clarifyStore.get(SESSION).orElseThrow().attempts()).isEqualTo(1);
+    }
+
+    @Test
+    void completesSkillWhenUserAnswersInNextTurn() {
+        when(router.route(eq("оформи заявку"), anyList())).thenReturn(new RoutingDecision("echo", 0.9));
+        when(parser.parseArguments(eq(echo), eq("оформи заявку"), eq(Map.of())))
+                .thenReturn(new ParseResult(Map.of(), List.of("text")));
+        agent.handle(SESSION, "оформи заявку");
+
+        when(parser.parseArguments(eq(echo), eq("повтори: привет"), eq(Map.of())))
+                .thenReturn(new ParseResult(Map.of("text", "привет"), List.of()));
+        AgentAnswer answer = agent.handle(SESSION, "повтори: привет");
+
+        assertThat(answer.answer()).isEqualTo("привет");
+        assertThat(answer.meta().skill()).isEqualTo("echo");
+        assertThat(answer.meta().arguments()).containsEntry("text", "привет");
+        assertThat(answer.meta().clarified()).isFalse();
+        assertThat(clarifyStore.get(SESSION)).isEmpty();
+    }
+
+    @Test
+    void collectsMultiParamSkillAcrossSeveralTurns() {
+        when(router.route(eq("оформи заявку"), anyList()))
+                .thenReturn(new RoutingDecision("demo-order", 0.9));
+        when(parser.parseArguments(eq(demoOrder), eq("оформи заявку"), eq(Map.of())))
+                .thenReturn(new ParseResult(Map.of("name", "Клим"), List.of("contact", "topic")));
+        agent.handle(SESSION, "оформи заявку");
+
+        when(parser.parseArguments(eq(demoOrder), eq("контакт @kiselka"), eq(Map.of("name", "Клим"))))
+                .thenReturn(new ParseResult(Map.of("name", "Клим", "contact", "@kiselka"), List.of("topic")));
+        agent.handle(SESSION, "контакт @kiselka");
+
+        when(parser.parseArguments(eq(demoOrder), eq("тема: бэкенд"),
+                eq(Map.of("name", "Клим", "contact", "@kiselka"))))
+                .thenReturn(new ParseResult(
+                        Map.of("name", "Клим", "contact", "@kiselka", "topic", "бэкенд"), List.of()));
+        AgentAnswer answer = agent.handle(SESSION, "тема: бэкенд");
+
+        assertThat(answer.answer()).contains("Заявка принята").contains("@kiselka");
+        assertThat(answer.meta().arguments()).containsEntry("topic", "бэкенд");
+        assertThat(clarifyStore.get(SESSION)).isEmpty();
+    }
+
+    @Test
+    void cancelPhraseClearsPendingWithoutRouting() {
+        when(router.route(eq("оформи заявку"), anyList())).thenReturn(new RoutingDecision("echo", 0.9));
+        when(parser.parseArguments(eq(echo), eq("оформи заявку"), eq(Map.of())))
+                .thenReturn(new ParseResult(Map.of(), List.of("text")));
+        agent.handle(SESSION, "оформи заявку");
+        when(suggestions.suggest(any(), any())).thenReturn(List.of());
+
+        AgentAnswer answer = agent.handle(SESSION, "отмена");
+
+        assertThat(answer.meta().cancelled()).isTrue();
+        assertThat(clarifyStore.get(SESSION)).isEmpty();
+        verify(router, times(1)).route(any(), anyList());
+    }
+
+    @Test
+    void givesUpAfterMaxAttempts() {
+        when(router.route(eq("оформи заявку"), anyList())).thenReturn(new RoutingDecision("echo", 0.9));
+        when(parser.parseArguments(eq(echo), eq("оформи заявку"), eq(Map.of())))
+                .thenReturn(new ParseResult(Map.of(), List.of("text")));
+        agent.handle(SESSION, "оформи заявку");
+
+        when(parser.parseArguments(eq(echo), eq("не знаю"), eq(Map.of())))
+                .thenReturn(new ParseResult(Map.of(), List.of("text")));
+        AgentAnswer second = agent.handle(SESSION, "не знаю");
+        assertThat(second.meta().clarified()).isTrue();
+
+        when(parser.parseArguments(eq(echo), eq("всё равно не знаю"), eq(Map.of())))
+                .thenReturn(new ParseResult(Map.of(), List.of("text")));
+        when(suggestions.suggest(any(), any())).thenReturn(List.of());
+        AgentAnswer third = agent.handle(SESSION, "всё равно не знаю");
+
+        assertThat(third.meta().cancelled()).isTrue();
+        assertThat(clarifyStore.get(SESSION)).isEmpty();
+    }
+
+    @Test
+    void assistantFallbackCarriesSuggestions() {
+        when(router.route(eq("привет"), anyList())).thenReturn(RoutingDecision.NONE);
+        when(llm.complete(anyList(), any())).thenReturn("Привет! Чем помочь?");
+        when(suggestions.suggest(eq("привет"), eq("Привет! Чем помочь?")))
+                .thenReturn(List.of("покажи навыки"));
+
+        AgentAnswer answer = agent.handle(SESSION, "привет");
+
+        assertThat(answer.answer()).isEqualTo("Привет! Чем помочь?");
+        assertThat(answer.meta().skill()).isEqualTo("assistant");
+        assertThat(answer.meta().suggestions()).containsExactly("покажи навыки");
+    }
+}

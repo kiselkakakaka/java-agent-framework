@@ -66,6 +66,7 @@
   .meta b { color: var(--accent); font-weight: 600; }
   .typing { align-self: flex-start; color: var(--muted); font-size: .85rem; padding: 6px 10px; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 10px; }
+  .chips.inline { padding: 0 4px; }
   .chips button {
     background: var(--panel); color: var(--text); border: 1px solid var(--border);
     border-radius: 999px; padding: 7px 14px; font-size: .8rem; cursor: pointer;
@@ -116,6 +117,7 @@
     <div class="chips" id="chips">
       <button data-fill="Который сейчас час?">Который час?</button>
       <button data-fill="Повтори: привет, мир">Echo-демо</button>
+      <button data-fill="Оформи демо-заявку">Дозапрос-демо</button>
       <button data-fill="Перескажи: вставь сюда длинный текст — навык summarize сделает выжимку в 3–5 пунктах">Summarize-демо</button>
     </div>
     <div class="inputrow">
@@ -162,8 +164,25 @@
     const conf = meta.confidence != null ? ` · уверенность ${meta.confidence}` : '';
     const args = meta.arguments && Object.keys(meta.arguments).length
       ? ` · аргументы ${JSON.stringify(meta.arguments)}` : '';
-    div.innerHTML = `<b>${meta.skill}</b> (${meta.skillType})${conf}${args} · ${meta.durationMs} мс`;
+    const type = meta.skillType
+      || (meta.clarified ? 'уточнение' : (meta.cancelled ? 'отмена' : ''));
+    const typePart = type ? ` (${type})` : '';
+    div.innerHTML = `<b>${meta.skill}</b>${typePart}${conf}${args} · ${meta.durationMs} мс`;
     messages.appendChild(div);
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  function chipsRow(suggestions) {
+    if (!suggestions || !suggestions.length) return;
+    const row = document.createElement('div');
+    row.className = 'chips inline';
+    suggestions.forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => { input.value = s; send(); };
+      row.appendChild(b);
+    });
+    messages.appendChild(row);
     messages.scrollTop = messages.scrollHeight;
   }
 
@@ -190,6 +209,7 @@
         const cls = data.meta && data.meta.clarified ? 'agent clarify' : 'agent';
         bubble(cls, data.answer);
         metaLine(data.meta);
+        chipsRow(data.meta && data.meta.suggestions);
       }
     } catch (e) {
       typing.remove();

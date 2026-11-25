@@ -7,7 +7,6 @@ import dev.kiselka.agent.skill.SkillProperties;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Промпт-навык, объявленный в application.yml: описание и схема параметров
@@ -43,7 +42,8 @@ public class DynamicPromptSkill extends PromptSkill {
                         p.name(),
                         p.type() == null ? "string" : p.type(),
                         p.description() == null ? "" : p.description(),
-                        Boolean.TRUE.equals(p.required())))
+                        Boolean.TRUE.equals(p.required()),
+                        p.example()))
                 .toList();
     }
 

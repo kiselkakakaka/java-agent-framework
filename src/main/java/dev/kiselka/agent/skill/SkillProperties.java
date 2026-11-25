@@ -22,7 +22,8 @@ public record SkillProperties(List<PromptSkillDefinition> promptSkills) {
             String name,
             String type,
             String description,
-            Boolean required
+            Boolean required,
+            String example
     ) {
     }
 }
