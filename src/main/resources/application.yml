@@ -1,0 +1,47 @@
+server:
+  port: 8080
+
+agent:
+  # Промпт обычного ассистента — работает, когда роутер не нашёл подходящий навык
+  assistant:
+    system-prompt: "Ты — полезный AI-ассистент. Отвечай кратко, по делу и на русском языке."
+
+  # LLM: любой OpenAI-совместимый эндпоинт.
+  # Локально: Ollama (AGENT_LLM_BASE_URL=http://localhost:11434/v1)
+  # Облако: OpenAI/vLLM/любой совместимый — через переменные окружения
+  llm:
+    base-url: ${AGENT_LLM_BASE_URL:http://localhost:11434/v1}
+    api-key: ${AGENT_LLM_API_KEY:}
+    model: ${AGENT_LLM_MODEL:qwen2.5:7b}
+    temperature: 0.3
+    timeout-seconds: 120
+
+  router:
+    # Ниже этого порога уверенности запрос уходит обычному ассистенту
+    confidence-threshold: 0.6
+    history-messages: 6
+
+  memory:
+    # Сколько последних сообщений диалога держать в контексте
+    max-messages: 20
+
+  skills:
+    # Промпт-навыки, объявленные прямо в конфиге — без единой строки Java-кода.
+    # Плейсхолдеры {имя_аргумента} подставляются из аргументов, распарсенных LLM.
+    prompt-skills:
+      - name: summarize
+        description: "Кратко пересказывает длинный текст: суть в 3-5 пунктах"
+        parameters:
+          - name: text
+            type: string
+            description: "Текст, который нужно пересказать"
+            required: true
+        system-prompt: |
+          Ты — профессиональный редактор. Сделай краткий пересказ текста в 3-5 пунктах.
+          Сохраняй факты и числа, не добавляй своих интерпретаций. Отвечай на русском языке.
+          Текст для пересказа:
+          {text}
+
+logging:
+  level:
+    dev.kiselka.agent: DEBUG

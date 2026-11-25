@@ -1,0 +1,78 @@
+package dev.kiselka.agent.llm;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Реализация {@link LlmClient} поверх любого OpenAI-совместимого API.
+ * Локальная Ollama, vLLM или облачный провайдер — разница только в base-url и модели.
+ */
+@Component
+public class OpenAiCompatibleClient implements LlmClient {
+
+    private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleClient.class);
+
+    private final RestClient rest;
+    private final LlmProperties props;
+
+    public OpenAiCompatibleClient(LlmProperties props) {
+        this.props = props;
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(props.timeoutSeconds()));
+        factory.setReadTimeout(Duration.ofSeconds(props.timeoutSeconds()));
+        this.rest = RestClient.builder()
+                .baseUrl(props.baseUrl())
+                .requestFactory(factory)
+                .build();
+        log.info("LLM-клиент: base-url={}, model={}", props.baseUrl(), props.model());
+    }
+
+    @Override
+    public String complete(List<ChatMessage> messages, LlmOptions options) {
+        Map<String, Object> body = Map.of(
+                "model", props.model(),
+                "messages", messages,
+                "temperature", options.temperature());
+
+        try {
+            OpenAiResponse response = rest.post()
+                    .uri("/chat/completions")
+                    .headers(headers -> {
+                        if (props.apiKey() != null && !props.apiKey().isBlank()) {
+                            headers.set("Authorization", "Bearer " + props.apiKey());
+                        }
+                    })
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .toEntity(OpenAiResponse.class)
+                    .getBody();
+
+            if (response == null || response.choices() == null || response.choices().isEmpty()) {
+                throw new LlmException("LLM вернула пустой ответ");
+            }
+            return response.choices().get(0).message().content();
+        } catch (RestClientException e) {
+            log.error("Ошибка вызова LLM: {}", e.getMessage());
+            throw new LlmException("Не удалось обратиться к LLM: " + e.getMessage(), e);
+        }
+    }
+
+    record OpenAiResponse(List<Choice> choices) {
+    }
+
+    record Choice(Message message) {
+    }
+
+    record Message(String role, String content) {
+    }
+}
