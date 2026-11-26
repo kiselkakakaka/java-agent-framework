@@ -44,6 +44,27 @@ agent:
     # Сколько последних сообщений диалога держать в контексте
     max-messages: 20
 
+  newspaper:
+    # Навык «Утренняя газета»: данные рубрик собираются в БД днём, утром
+    # LLM пишет выпуск и печатает его на принтере, подключённом к ПК
+    enabled: true
+    # Сбор данных: каждый час в :15. Выпуск и печать: ежедневно в 07:30
+    collect-cron: "0 15 * * * *"
+    print-cron: "0 30 7 * * *"
+    collect-on-startup: false
+    # Печать: auto | jps | command | off. auto — Java Print Service,
+    # затем системные утилиты (lp/lpr на Linux, PowerShell на Windows)
+    print-mode: auto
+    # Имя принтера; пусто — принтер по умолчанию
+    printer-name: ""
+    # Шаблон команды печати с плейсхолдером {file}, например "lp -d Office {file}"
+    print-command: ""
+    # Встроенные сборщики: погода (Open-Meteo), новости (RSS), курсы ЦБ РФ
+    default-city: Москва
+    news-feed-url: https://lenta.ru/rss/
+    news-items: 10
+    currencies: USD,EUR,CNY
+
   skills:
     # Промпт-навыки, объявленные прямо в конфиге — без единой строки Java-кода.
     # Плейсхолдеры {имя_аргумента} подставляются из аргументов, распарсенных LLM.

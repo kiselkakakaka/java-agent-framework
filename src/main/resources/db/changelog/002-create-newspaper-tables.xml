@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Рубрики газеты: подписка пользователя — какие данные собирать и печатать.
+         params — параметры сборщика в JSON (например, {"city":"Москва"} для погоды) -->
+    <changeSet id="002-1" author="kiselka">
+        <createTable tableName="newspaper_section">
+            <column name="id" type="VARCHAR(64)">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="title" type="VARCHAR(200)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="enabled" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="params" type="VARCHAR(2000)"/>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <modifySql dbms="postgresql">
+            <replace replace="VARCHAR(2000)" with="JSONB"/>
+        </modifySql>
+    </changeSet>
+
+    <!-- Снимки данных рубрик: планировщик собирает их в течение дня,
+         утренний выпуск берёт последние снимки -->
+    <changeSet id="002-2" author="kiselka">
+        <createTable tableName="newspaper_section_data">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="section_id" type="VARCHAR(64)">
+                <constraints nullable="false"
+                             foreignKeyName="fk_newspaper_data_section"
+                             references="newspaper_section(id)"/>
+            </column>
+            <!-- ok | error — сбой одного сборщика не ломает остальные -->
+            <column name="status" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="payload" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="collected_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="newspaper_section_data" indexName="idx_newspaper_data_section">
+            <column name="section_id"/>
+            <column name="collected_at"/>
+        </createIndex>
+    </changeSet>
+
+    <!-- Выпуски газеты: текст от LLM, HTML-версия и факт печати. Один выпуск в день,
+         повторная сборка в тот же день перезаписывает строку -->
+    <changeSet id="002-3" author="kiselka">
+        <createTable tableName="newspaper_issue">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="issue_date" type="DATE">
+                <constraints nullable="false" unique="true" uniqueConstraintName="uq_newspaper_issue_date"/>
+            </column>
+            <column name="sections" type="VARCHAR(1000)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="content" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="content_html" type="TEXT"/>
+            <column name="printed" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="print_status" type="VARCHAR(500)"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="printed_at" type="TIMESTAMP WITH TIME ZONE"/>
+        </createTable>
+    </changeSet>
+
+</databaseChangeLog>

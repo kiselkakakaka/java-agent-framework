@@ -6,5 +6,6 @@
                             http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
 
     <include file="db/changelog/001-create-chat-tables.xml"/>
+    <include file="db/changelog/002-create-newspaper-tables.xml"/>
 
 </databaseChangeLog>

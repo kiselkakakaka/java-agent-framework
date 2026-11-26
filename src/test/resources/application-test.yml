@@ -5,3 +5,14 @@ spring:
     url: jdbc:h2:mem:agentdb;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
     username: sa
     password: ""
+
+agent:
+  newspaper:
+    # В тестах газета выключена: планировщик и печать не срабатывают
+    enabled: false
+    # кавычки обязательны: голое off в YAML 1.1 парсится как булево false
+    print-mode: "off"
+    default-city: Москва
+    news-feed-url: https://example.com/rss/
+    news-items: 3
+    currencies: USD,EUR
