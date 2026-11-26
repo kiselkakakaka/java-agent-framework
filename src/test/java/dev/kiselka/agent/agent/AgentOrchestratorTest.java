@@ -13,6 +13,7 @@ import dev.kiselka.agent.skill.SkillProperties;
 import dev.kiselka.agent.skill.SkillRegistry;
 import dev.kiselka.agent.skill.builtin.DemoOrderSkill;
 import dev.kiselka.agent.skill.builtin.EchoSkill;
+import dev.kiselka.agent.trace.RoutingTraceRecorder;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -39,6 +40,7 @@ class AgentOrchestratorTest {
     private final SkillRouter router = Mockito.mock(SkillRouter.class);
     private final ArgumentParser parser = Mockito.mock(ArgumentParser.class);
     private final SuggestionsService suggestions = Mockito.mock(SuggestionsService.class);
+    private final RoutingTraceRecorder trace = Mockito.mock(RoutingTraceRecorder.class);
     private final EchoSkill echo = new EchoSkill();
     private final DemoOrderSkill demoOrder = new DemoOrderSkill();
     private final SkillRegistry registry = new SkillRegistry(
@@ -46,7 +48,7 @@ class AgentOrchestratorTest {
     private final InMemoryClarificationStore clarifyStore = new InMemoryClarificationStore();
     private final AgentOrchestrator agent = new AgentOrchestrator(
             router, parser, registry, new InMemoryConversationMemory(new MemoryProperties(20)),
-            clarifyStore, new ClarifyProperties(2), suggestions, llm,
+            clarifyStore, new ClarifyProperties(2), suggestions, trace, llm,
             new AssistantProperties("Ты ассистент"));
 
     @Test
@@ -80,6 +82,7 @@ class AgentOrchestratorTest {
         assertThat(answer.meta().arguments()).containsEntry("text", "привет");
         assertThat(answer.meta().clarified()).isFalse();
         assertThat(clarifyStore.get(SESSION)).isEmpty();
+        verify(trace, times(2)).record(eq(SESSION), any(), any());
     }
 
     @Test

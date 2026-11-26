@@ -1,7 +1,6 @@
 package dev.kiselka.agent.memory;
 
 import dev.kiselka.agent.llm.ChatMessage;
-import org.springframework.stereotype.Component;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -10,11 +9,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Память диалога в памяти процесса: окно последних сообщений на каждую сессию.
- * Перезапуск приложения сбрасывает контекст — для персистентности
- * реализуйте {@link ConversationMemory} поверх БД или Redis.
+ * Память диалога в памяти процесса — для юнит-тестов и локальной отладки без БД.
+ * В приложении работает персистентная {@code JdbcConversationMemory} (PostgreSQL).
  */
-@Component
 public class InMemoryConversationMemory implements ConversationMemory {
 
     private final Map<String, Deque<ChatMessage>> sessions = new ConcurrentHashMap<>();

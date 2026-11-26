@@ -1,0 +1,7 @@
+spring:
+  datasource:
+    # H2 в режиме PostgreSQL: интеграционные тесты гоняют те же
+    # XML-чейнджлоги Liquibase, что и настоящий Postgres
+    url: jdbc:h2:mem:agentdb;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""

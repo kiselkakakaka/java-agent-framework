@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Сессии чата: одна строка на sessionId -->
+    <changeSet id="001-1" author="kiselka">
+        <createTable tableName="chat_session">
+            <column name="id" type="VARCHAR(64)">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+    </changeSet>
+
+    <!-- Сообщения диалога: вся переписка, в контекст LLM отдаётся окно последних -->
+    <changeSet id="001-2" author="kiselka">
+        <createTable tableName="chat_message">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="session_id" type="VARCHAR(64)">
+                <constraints nullable="false"
+                             foreignKeyName="fk_message_session"
+                             references="chat_session(id)"/>
+            </column>
+            <column name="role" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="content" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="chat_message" indexName="idx_chat_message_session">
+            <column name="session_id"/>
+            <column name="id"/>
+        </createIndex>
+    </changeSet>
+
+    <!-- Незавершённые уточнения (дозапросы): собранные аргументы в JSON,
+         переживают перезапуск приложения -->
+    <changeSet id="001-3" author="kiselka">
+        <createTable tableName="clarification">
+            <column name="session_id" type="VARCHAR(64)">
+                <constraints primaryKey="true" nullable="false"
+                             foreignKeyName="fk_clarification_session"
+                             references="chat_session(id)"/>
+            </column>
+            <column name="skill_name" type="VARCHAR(100)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="original_message" type="TEXT"/>
+            <column name="collected" type="VARCHAR(10000)"/>
+            <column name="attempts" type="INT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="confidence" type="DECIMAL(4,3)"/>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <!-- На настоящем PostgreSQL JSON-колонка становится JSONB -->
+        <modifySql dbms="postgresql">
+            <replace replace="VARCHAR(10000)" with="JSONB"/>
+        </modifySql>
+    </changeSet>
+
+    <!-- Трейс роутинга: видно, куда какое сообщение ушло — навык, ассистент или ошибка,
+         с уверенностью, аргументами, саджестами и временем выполнения -->
+    <changeSet id="001-4" author="kiselka">
+        <createTable tableName="routing_trace">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="session_id" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="user_message" type="TEXT"/>
+            <column name="skill_name" type="VARCHAR(100)"/>
+            <column name="skill_type" type="VARCHAR(32)"/>
+            <column name="confidence" type="DECIMAL(4,3)"/>
+            <column name="arguments" type="VARCHAR(10000)"/>
+            <column name="missing" type="VARCHAR(10000)"/>
+            <column name="suggestions" type="VARCHAR(10000)"/>
+            <column name="clarified" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="cancelled" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="duration_ms" type="BIGINT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="routing_trace" indexName="idx_trace_session">
+            <column name="session_id"/>
+            <column name="created_at"/>
+        </createIndex>
+        <createIndex tableName="routing_trace" indexName="idx_trace_skill">
+            <column name="skill_name"/>
+        </createIndex>
+        <modifySql dbms="postgresql">
+            <replace replace="VARCHAR(10000)" with="JSONB"/>
+        </modifySql>
+    </changeSet>
+
+</databaseChangeLog>

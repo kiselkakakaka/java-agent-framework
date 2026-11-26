@@ -1,6 +1,16 @@
 server:
   port: 8080
 
+spring:
+  datasource:
+    # PostgreSQL: параметры через переменные окружения (см. README, секция «PostgreSQL»)
+    url: ${POSTGRES_URL:jdbc:postgresql://localhost:5432/agent_db}
+    username: ${POSTGRES_USER:agent}
+    password: ${POSTGRES_PASSWORD:agent}
+  liquibase:
+    # XML-чейнджлоги схемы: chat_session, chat_message, clarification, routing_trace
+    change-log: classpath:db/changelog/db.changelog-master.xml
+
 agent:
   # Промпт обычного ассистента — работает, когда роутер не нашёл подходящий навык
   assistant:

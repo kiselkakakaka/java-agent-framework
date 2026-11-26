@@ -1,16 +1,13 @@
 package dev.kiselka.agent.clarify;
 
-import org.springframework.stereotype.Component;
-
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Хранилище уточнений в памяти процесса. На одну сессию — максимум одно
- * активное уточнение; перезапуск приложения сбрасывает незавершённые сборы.
+ * Хранилище уточнений в памяти процесса — для юнит-тестов и локальной отладки без БД.
+ * В приложении работает персистентный {@code JdbcClarificationStore} (PostgreSQL).
  */
-@Component
 public class InMemoryClarificationStore implements ClarificationStore {
 
     private final Map<String, PendingClarification> pending = new ConcurrentHashMap<>();

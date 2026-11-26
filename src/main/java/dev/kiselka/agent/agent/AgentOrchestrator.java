@@ -16,6 +16,7 @@ import dev.kiselka.agent.skill.SkillContext;
 import dev.kiselka.agent.skill.SkillParameter;
 import dev.kiselka.agent.skill.SkillResult;
 import dev.kiselka.agent.skill.prompt.PromptSkill;
+import dev.kiselka.agent.trace.RoutingTraceRecorder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -37,6 +38,8 @@ import java.util.Optional;
  * Незавершённый сбор хранится в {@link ClarificationStore}: пользователь отвечает
  * в несколько ходов, агент докапливает параметры, уважает лимит попыток и команду отмены.
  * Сбои LLM превращаются в понятный ответ, а не в 500-ку.
+ * Каждый ход записывается в routing_trace ({@link RoutingTraceRecorder}) —
+ * по БД видно, куда какое сообщение ушло.
  */
 @Component
 public class AgentOrchestrator {
@@ -53,6 +56,7 @@ public class AgentOrchestrator {
     private final ClarificationStore clarifyStore;
     private final ClarifyProperties clarifyProps;
     private final SuggestionsService suggestions;
+    private final RoutingTraceRecorder trace;
     private final LlmClient llm;
     private final AssistantProperties assistantProps;
 
@@ -60,7 +64,8 @@ public class AgentOrchestrator {
                              dev.kiselka.agent.skill.SkillRegistry registry,
                              ConversationMemory memory, ClarificationStore clarifyStore,
                              ClarifyProperties clarifyProps, SuggestionsService suggestions,
-                             LlmClient llm, AssistantProperties assistantProps) {
+                             RoutingTraceRecorder trace, LlmClient llm,
+                             AssistantProperties assistantProps) {
         this.router = router;
         this.parser = parser;
         this.registry = registry;
@@ -68,6 +73,7 @@ public class AgentOrchestrator {
         this.clarifyStore = clarifyStore;
         this.clarifyProps = clarifyProps;
         this.suggestions = suggestions;
+        this.trace = trace;
         this.llm = llm;
         this.assistantProps = assistantProps;
     }
@@ -90,6 +96,7 @@ public class AgentOrchestrator {
         }
 
         memory.append(sessionId, ChatMessage.assistant(answer.answer()));
+        trace.record(sessionId, userMessage, answer);
         return answer;
     }
 
