@@ -83,7 +83,10 @@ public class InjectionGuard {
             Map<?, ?> json = mapper.readValue(JsonUtils.extractJson(answer), Map.class);
             boolean injection = "true".equalsIgnoreCase(String.valueOf(json.get("injection")));
             double confidence = json.get("confidence") instanceof Number n ? n.doubleValue() : 0.0;
-            String verdictCategory = String.valueOf(json.getOrDefault("category", category));
+            String verdictCategory = category;
+            if (json.get("category") != null && !String.valueOf(json.get("category")).isBlank()) {
+                verdictCategory = String.valueOf(json.get("category"));
+            }
 
             if (injection && confidence >= props.llmThreshold()) {
                 log.warn("Классификатор подтвердил инъекцию [{}] (уверенность {}): {}",
