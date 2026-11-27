@@ -44,15 +44,28 @@ flowchart LR
 
 ## Быстрый старт
 
-### Локальная LLM (Ollama)
+### GLM из облака Z.ai — по умолчанию (бесплатно)
+
+Из коробки каркас настроен на **GLM-4.7-Flash** (`https://api.z.ai/api/paas/v4`) — бесплатную модель Z.ai ($0 за вход и выход токенов). Для работы нужен только API-ключ:
 
 ```bash
-ollama pull qwen2.5:7b
+export AGENT_LLM_API_KEY=<твой ключ>   # или ZAI_API_KEY
+mvn spring-boot:run
+# открой http://localhost:8080 — агент уже отвечает через GLM
+```
+
+Ключ берётся на [auth.z.ai](https://auth.z.ai) (API Keys). Если ключ не задан, приложение стартует, но в логе будет предупреждение, а запросы к LLM упадут с 401.
+
+- Бесплатные модели линейки: `glm-4.7-flash` (текст, самая новая), `glm-4.5-flash` (текст), `glm-4.6v-flash` (мультимодальная). Модель меняется через `AGENT_LLM_MODEL`, база — через `AGENT_LLM_BASE_URL`.
+- Для материкового Китая есть зеркальная платформа `https://open.bigmodel.cn/api/paas/v4` (бесплатная там — `glm-4-flash`), ключ той же строки `Authorization: Bearer`.
+
+### Локальная LLM (Ollama) — без ключа
+
+```bash
+AGENT_LLM_BASE_URL=http://localhost:11434/v1 AGENT_LLM_MODEL=qwen2.5:7b \
 mvn spring-boot:run
 # открой http://localhost:8080
 ```
-
-По умолчанию каркас смотрит на `http://localhost:11434/v1` — это Ollama.
 
 ### Облачная OpenAI-совместимая LLM
 
@@ -63,7 +76,7 @@ AGENT_LLM_MODEL=gpt-4o-mini \
 mvn spring-boot:run
 ```
 
-Подойдёт любой совместимый эндпоинт: OpenAI, vLLM, LM Studio, OpenRouter.
+Подойдёт любой совместимый эндпоинт: OpenAI, vLLM, LM Studio, OpenRouter — GLM, OpenAI и локальные модели отличаются только тремя переменными окружения.
 
 ## PostgreSQL и схема данных
 

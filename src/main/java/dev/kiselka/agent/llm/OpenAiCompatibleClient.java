@@ -34,6 +34,11 @@ public class OpenAiCompatibleClient implements LlmClient {
                 .requestFactory(factory)
                 .build();
         log.info("LLM-клиент: base-url={}, model={}", props.baseUrl(), props.model());
+        if (props.apiKey() == null || props.apiKey().isBlank()) {
+            log.warn("Ключ LLM не задан: переменные окружения AGENT_LLM_API_KEY или ZAI_API_KEY пусты. "
+                    + "Запросы к облачной LLM упадут с 401 — задай ключ или переключись на локальную Ollama "
+                    + "(AGENT_LLM_BASE_URL=http://localhost:11434/v1)");
+        }
     }
 
     @Override

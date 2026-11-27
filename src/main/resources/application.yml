@@ -17,12 +17,13 @@ agent:
     system-prompt: "Ты — полезный AI-ассистент. Отвечай кратко, по делу и на русском языке."
 
   # LLM: любой OpenAI-совместимый эндпоинт.
-  # Локально: Ollama (AGENT_LLM_BASE_URL=http://localhost:11434/v1)
-  # Облако: OpenAI/vLLM/любой совместимый — через переменные окружения
+  # По умолчанию — бесплатная GLM-4.7-Flash из облака Z.ai ($0 за токены,
+  # ключ: https://auth.z.ai → API Keys, переменная окружения AGENT_LLM_API_KEY или ZAI_API_KEY).
+  # Локально без ключа: Ollama — AGENT_LLM_BASE_URL=http://localhost:11434/v1 AGENT_LLM_MODEL=qwen2.5:7b
   llm:
-    base-url: ${AGENT_LLM_BASE_URL:http://localhost:11434/v1}
-    api-key: ${AGENT_LLM_API_KEY:}
-    model: ${AGENT_LLM_MODEL:qwen2.5:7b}
+    base-url: ${AGENT_LLM_BASE_URL:https://api.z.ai/api/paas/v4}
+    api-key: ${AGENT_LLM_API_KEY:${ZAI_API_KEY:}}
+    model: ${AGENT_LLM_MODEL:glm-4.7-flash}
     temperature: 0.3
     timeout-seconds: 120
 
