@@ -49,6 +49,11 @@ public class AgentOrchestrator {
     private static final List<String> CANCEL_PHRASES =
             List.of("отмена", "отмени", "отменить", "стоп", "забудь", "не надо", "cancel");
 
+    private static final String INJECTION_ANSWER =
+            "Запрос заблокирован защитой от prompt-инъекций: похоже, сообщение пытается изменить "
+                    + "мои инструкции или увести меня от настроенных навыков. Я — агент с фиксированным "
+                    + "набором навыков и не выполняю такие команды. Переформулируй запрос в рамках доступных навыков.";
+
     private final SkillRouter router;
     private final ArgumentParser parser;
     private final dev.kiselka.agent.skill.SkillRegistry registry;
@@ -103,6 +108,11 @@ public class AgentOrchestrator {
     private AgentAnswer routeNew(String sessionId, String userMessage,
                                  List<ChatMessage> history, long start) {
         RoutingDecision decision = router.route(userMessage, history);
+        if (decision.isBlocked()) {
+            log.info("Запрос остановлен защитой от инъекций — до навыков и ассистента не доходит");
+            return new AgentAnswer(INJECTION_ANSWER,
+                    AgentAnswer.Meta.blocked("prompt-injection", elapsed(start)));
+        }
         if (decision.isNone()) {
             String answer = directAnswer(history);
             return new AgentAnswer(answer, AgentAnswer.Meta.assistant(

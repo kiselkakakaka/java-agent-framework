@@ -44,6 +44,12 @@ public record AgentAnswer(String answer, Meta meta) {
                     false, List.of(), true, suggestions, durationMs);
         }
 
+        /** Запрос остановлен guard'ом: причина блокировки лежит в arguments.reason. */
+        static Meta blocked(String reason, long durationMs) {
+            return new Meta("guard", "guard", 1.0, Map.of("reason", reason),
+                    false, List.of(), false, List.of(), durationMs);
+        }
+
         static Meta error(long durationMs) {
             return new Meta("error", "error", null, Map.of(),
                     false, List.of(), false, List.of(), durationMs);
