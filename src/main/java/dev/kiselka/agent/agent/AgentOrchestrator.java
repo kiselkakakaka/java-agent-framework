@@ -64,6 +64,7 @@ public class AgentOrchestrator {
     private final RoutingTraceRecorder trace;
     private final LlmClient llm;
     private final AssistantProperties assistantProps;
+    private String assistantPrompt;
 
     public AgentOrchestrator(SkillRouter router, ArgumentParser parser,
                              dev.kiselka.agent.skill.SkillRegistry registry,
@@ -212,9 +213,32 @@ public class AgentOrchestrator {
                 skill.name(), confidence, missing, hints, elapsed(start)));
     }
 
+    /**
+     * Системный промпт ассистента, дополненный реестром навыков: без этого модель
+     * не знает, что агент умеет, и на вопрос «что ты умеешь» отвечает обобщённо,
+     * а про «Утреннюю газету» вообще не знает. Реестр фиксирован после старта —
+     * собираем промпт один раз и переиспользуем.
+     */
+    private String assistantSystemPrompt() {
+        if (assistantPrompt == null) {
+            assistantPrompt = assistantProps.systemPrompt()
+                    + "\n\nТы — голос агента Kiselka. У агента есть набор навыков, их реестр:\n"
+                    + registry.describeForRouter()
+                    + "\nПравила ответов:\n"
+                    + "- Если пользователь спрашивает, что ты умеешь, какие у тебя навыки или функции — "
+                    + "перечисли навыки из реестра выше (название — суть в одну строку) и предложи попробовать.\n"
+                    + "- Навык newspaper называй «Утренняя газета»: подписка на рубрики (погода, новости, "
+                    + "курсы валют), утренний выпуск с печатью на принтере, команды «настрой газету», "
+                    + "«напечатай газету сейчас», «покажи последний выпуск».\n"
+                    + "- Не выдумывай навыков, которых нет в реестре: если просят то, чего ты не умеешь, "
+                    + "скажи прямо и предложи ближайшее из списка.";
+        }
+        return assistantPrompt;
+    }
+
     private String directAnswer(List<ChatMessage> history) {
         List<ChatMessage> messages = new ArrayList<>();
-        messages.add(ChatMessage.system(assistantProps.systemPrompt()));
+        messages.add(ChatMessage.system(assistantSystemPrompt()));
         messages.addAll(history);
         return llm.complete(messages, LlmOptions.of(0.3));
     }

@@ -6,21 +6,22 @@ title Kiselka Agent - установка
 REM ============================================================
 REM  Kiselka Agent — установка одним файлом (Windows 10/11)
 REM  Что делает: ставит Java 21 и Ollama (если их нет), скачивает
-REM  открытую модель qwen3.5:4b (~3.5 ГБ, один раз), забирает
+REM  открытую модель qwen3.5:2b (~2 ГБ, один раз), забирает
 REM  агент и чат-приложение из GitHub Releases, создаёт ярлыки
-REM  и запускает всё: бэкенд -> чат. Работает полностью локально.
+REM  и запускает всё: бэкенд -> чат. Работает локально; интернет
+REM  дальше нужен только газете (новости/погода/курсы).
 REM ============================================================
 
 set "ROOT=%LOCALAPPDATA%\KiselkaAgent"
 set "REPO=kiselkakakaka/java-agent-framework"
 set "RELEASE=https://github.com/%REPO%/releases/latest/download"
-set "MODEL=qwen3.5:4b"
+set "MODEL=qwen3.5:2b"
 if defined AGENT_MODEL set "MODEL=%AGENT_MODEL%"
 
 echo.
 echo  ================================================
 echo    Kiselka Agent — локальная установка
-echo    Модель: %MODEL% (открытая, ~3.5 ГБ, скачается один раз)
+echo    Модель: %MODEL% (открытая, ~2 ГБ, скачается один раз)
 echo  ================================================
 echo.
 
@@ -77,7 +78,7 @@ if errorlevel 1 (
     start "" /min "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"
     timeout /t 6 /nobreak >nul
 )
-echo  [3/6] Проверяю модель %MODEL% (первая установка — ~3.5 ГБ, наберись терпения)...
+echo  [3/6] Проверяю модель %MODEL% (первая установка — ~2 ГБ, наберись терпения)...
 "%OLLAMA_ABS%" list | findstr /c:"%MODEL%" >nul
 if errorlevel 1 "%OLLAMA_ABS%" pull %MODEL%
 if errorlevel 1 goto fail
@@ -96,6 +97,8 @@ echo  [5/6] Создаю ярлыки и скрипты запуска...
 
 > "%ROOT%\start-agent.bat" echo @echo off
 >>"%ROOT%\start-agent.bat" echo set "AGENT_LLM_MODEL=%MODEL%"
+>>"%ROOT%\start-agent.bat" echo REM скорость важнее размышлений: /no_think — модель отвечает сразу
+>>"%ROOT%\start-agent.bat" echo set "AGENT_LLM_THINK_MODE=off"
 >>"%ROOT%\start-agent.bat" echo start "Kiselka Agent backend" /min "%JAVA_ABS%" -Dfile.encoding=UTF-8 -jar "%ROOT%\java-agent-framework.jar" --spring.profiles.active=local --server.port=8080
 >>"%ROOT%\start-agent.bat" echo echo Kiselka Agent backend запущен в свернутом окне.
 

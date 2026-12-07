@@ -13,6 +13,7 @@ import org.springframework.web.client.UnknownContentTypeException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -37,7 +38,9 @@ public class OpenAiCompatibleClient implements LlmClient {
                 .baseUrl(props.baseUrl())
                 .requestFactory(factory)
                 .build();
-        log.info("LLM-клиент: base-url={}, model={}", props.baseUrl(), props.model());
+        log.info("LLM-клиент: base-url={}, model={}, think-mode={}",
+                props.baseUrl(), props.model(),
+                props.thinkMode() == null || props.thinkMode().isBlank() ? "auto" : props.thinkMode());
         if (props.apiKey() == null || props.apiKey().isBlank()) {
             log.warn("Ключ LLM не задан: переменные окружения AGENT_LLM_API_KEY или ZAI_API_KEY пусты. "
                     + "Запросы к облачной LLM упадут с 401 — задай ключ или переключись на локальную Ollama "
@@ -47,14 +50,15 @@ public class OpenAiCompatibleClient implements LlmClient {
 
     @Override
     public String complete(List<ChatMessage> messages, LlmOptions options) {
+        List<ChatMessage> effective = applyThinkMode(messages);
         Map<String, Object> body = props.reasoningEffort() == null || props.reasoningEffort().isBlank()
                 ? Map.of(
                         "model", props.model(),
-                        "messages", messages,
+                        "messages", effective,
                         "temperature", options.temperature())
                 : Map.of(
                         "model", props.model(),
-                        "messages", messages,
+                        "messages", effective,
                         "temperature", options.temperature(),
                         // «Размышляющие» модели (Qwen3/3.5, DeepSeek-R1...) жгут контекст
                         // на цепочку мыслей: режем объём размышлений силой этого параметра
@@ -100,6 +104,25 @@ public class OpenAiCompatibleClient implements LlmClient {
             log.error("Ошибка вызова LLM: {}", e.getMessage());
             throw new LlmException("Не удалось обратиться к LLM: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * think-mode=off: мягкий переключатель /no_think в системном промпте.
+     * Гибридные модели Qwen3/3.5 по нему пропускают цепочку мыслей и отвечают
+     * сразу — заметно быстрее на локальном инференсе. Остальные модели просто
+     * видят лишнюю строку в системном промпте, на качество ответа это не влияет.
+     */
+    private List<ChatMessage> applyThinkMode(List<ChatMessage> messages) {
+        if (!"off".equalsIgnoreCase(props.thinkMode()) || messages.isEmpty()) {
+            return messages;
+        }
+        ChatMessage first = messages.get(0);
+        if (!"system".equals(first.role()) || first.content().contains("/no_think")) {
+            return messages;
+        }
+        List<ChatMessage> copy = new ArrayList<>(messages);
+        copy.set(0, ChatMessage.system(first.content() + "\n\n/no_think"));
+        return copy;
     }
 
     // reasoning: «размышляющие» модели отдают мысли отдельным полем рядом с content

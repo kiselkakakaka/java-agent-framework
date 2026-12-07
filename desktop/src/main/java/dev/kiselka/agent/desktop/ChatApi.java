@@ -79,6 +79,40 @@ public class ChatApi {
                 meta.path("durationMs").asLong(0));
     }
 
+    /** Список навыков агента: GET /api/skills — для кнопки «Навыки» и окна «что ты умеешь». */
+    public List<SkillInfo> skills() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/skills"))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException("Бэкенд вернул HTTP " + response.statusCode());
+        }
+        List<SkillInfo> result = new ArrayList<>();
+        for (JsonNode node : mapper.readTree(response.body())) {
+            List<String> params = new ArrayList<>();
+            JsonNode parameters = node.path("parameters");
+            if (parameters.isArray()) {
+                for (JsonNode p : parameters) {
+                    String mark = p.path("required").asBoolean(false) ? "" : " (необязательный)";
+                    params.add(p.path("name").asText("") + mark);
+                }
+            }
+            result.add(new SkillInfo(
+                    node.path("name").asText(""),
+                    node.path("description").asText(""),
+                    node.path("type").asText("code"),
+                    params));
+        }
+        return result;
+    }
+
+    /** Описание одного навыка из реестра бэкенда. */
+    public record SkillInfo(String name, String description, String type, List<String> parameters) {
+    }
+
     public record Reply(String answer, List<String> suggestions, String skill, long durationMs) {
     }
 }

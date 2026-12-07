@@ -77,7 +77,7 @@ Section "Install"
     nsExec::ExecToStack "java -version"
     Pop $1
     ${If} $1 != 0
-        MessageBox MB_OK|MB_ICONINFORMATION "Java 21 не найдена — установи Temurin JRE 21 (adoptium.net).$\r$\nOllama тоже нужна: ollama.com/download. Модель ставится командой:$\r$\n  ollama pull qwen3.5:4b"
+        MessageBox MB_OK|MB_ICONINFORMATION "Java 21 не найдена — установи Temurin JRE 21 (adoptium.net).$\r$\nOllama тоже нужна: ollama.com/download. Модель ставится командой:$\r$\n  ollama pull qwen3.5:2b"
     ${EndIf}
 
     ; Опционально сразу запустить чат

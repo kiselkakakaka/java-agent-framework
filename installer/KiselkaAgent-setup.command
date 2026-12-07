@@ -5,10 +5,10 @@
 #  и ./KiselkaAgent-setup.command в Терминале).
 #
 #  Что делает: ставит Java 21 и Ollama (если их нет), скачивает
-#  открытую модель qwen3.5:4b (~3.5 ГБ, один раз), забирает агент
+#  открытую модель qwen3.5:2b (~2 ГБ, один раз), забирает агент
 #  и чат-приложение из GitHub Releases, создаёт приложение
-#  «Kiselka Agent.app» и запускает всё. После установки интернет
-#  не нужен. Без sudo и без пароля.
+#  «Kiselka Agent.app» и запускает всё. Дальше интернет нужен
+#  только газете (сбор новостей/погоды/курсов). Без sudo и без пароля.
 # ============================================================
 
 set -u
@@ -16,7 +16,7 @@ set -u
 INSTALL_DIR="$HOME/Library/Application Support/KiselkaAgent"
 REPO="kiselkakakaka/java-agent-framework"
 RELEASE="https://github.com/$REPO/releases/latest/download"
-MODEL="qwen3.5:4b"
+MODEL="qwen3.5:2b"
 [ -n "${AGENT_MODEL:-}" ] && MODEL="$AGENT_MODEL"
 JAR_AGENT="java-agent-framework-0.1.0.jar"
 JAR_CHAT="agent-chat-0.1.0.jar"
@@ -30,7 +30,7 @@ fail() { printf '\n\033[1;31m!!!! %s\033[0m\n' "$*"
 
 say "Kiselka Agent — локальная установка (macOS)"
 echo "    Папка установки: $INSTALL_DIR"
-echo "    Модель: $MODEL (~3.5 ГБ в Q4, скачается один раз)"
+echo "    Модель: $MODEL (~2 ГБ в Q4, скачается один раз)"
 mkdir -p "$INSTALL_DIR"
 
 # ── 1. Java 21+ ─────────────────────────────────────────────
@@ -127,6 +127,8 @@ cat > "$INSTALL_DIR/start-agent.sh" <<EOF
 #!/bin/bash
 cd "$INSTALL_DIR" || exit 1
 export AGENT_LLM_MODEL="$MODEL"
+# скорость важнее глубоких размышлений: /no_think — модель отвечает сразу
+export AGENT_LLM_THINK_MODE="off"
 nohup "$JAVA_BIN" -jar "$INSTALL_DIR/$JAR_AGENT" --spring.profiles.active=local --server.port=8080 \\
     > "$INSTALL_DIR/agent.log" 2>&1 &
 echo \$! > "$INSTALL_DIR/agent.pid"
@@ -157,7 +159,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleName</key><string>Kiselka Agent</string>
     <key>CFBundleDisplayName</key><string>Kiselka Agent</string>
     <key>CFBundleIdentifier</key><string>dev.kiselka.agent.chat</string>
-    <key>CFBundleVersion</key><string>0.2.0</string>
+    <key>CFBundleVersion</key><string>0.2.1</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleExecutable</key><string>launch</string>
     <key>NSHighResolutionCapable</key><true/>

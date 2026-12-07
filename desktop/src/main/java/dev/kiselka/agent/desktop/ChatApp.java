@@ -1,8 +1,11 @@
 package dev.kiselka.agent.desktop;
 
+import com.formdev.flatlaf.FlatDarkLaf;
+import com.formdev.flatlaf.themes.FlatMacDarkLaf;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -17,6 +20,7 @@ import javax.swing.WindowConstants;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Cursor;
+import java.awt.Dialog;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FlowLayout;
@@ -31,23 +35,28 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.UUID;
 
 /**
- * Настольный чат агента: окно диалога с пузырями сообщений, чипами-подсказками
- * и статусом бэкенда. Разговор идёт через REST API бэкенда (POST /api/chat):
- * бэкенд может быть локальным (start-agent.bat) или удалённым (AGENT_BACKEND_URL).
+ * Настольный чат агента: окно диалога с пузырями сообщений, чипами-подсказками,
+ * кнопкой «Навыки» (окно «что ты умеешь») и статусом бэкенда.
+ * Разговор идёт через REST API бэкенда (POST /api/chat): бэкенд может быть
+ * локальным (start-agent) или удалённым (AGENT_BACKEND_URL).
+ * <p>
+ * Внешний вид: FlatLaf — на macOS нативная тёмная тема FlatMacDark (системные
+ * шрифты, скруглённые окна, аккуратная типографика), на Windows/Linux — FlatDark.
  */
 public class ChatApp {
 
-    private static final Color BG = new Color(0x1E1F22);
-    private static final Color PANEL = new Color(0x2B2D31);
-    private static final Color BUBBLE_AGENT = new Color(0x313438);
+    private static final Color BG = new Color(0x1B1C1F);
+    private static final Color PANEL = new Color(0x242629);
+    private static final Color BUBBLE_AGENT = new Color(0x2B2D31);
     private static final Color BUBBLE_USER = new Color(0x4E8CFF);
-    private static final Color CHIP_BG = new Color(0x3A3C41);
+    private static final Color BUBBLE_ERROR = new Color(0x5C2B2E);
     private static final Color TEXT_MAIN = new Color(0xE9EAEB);
-    private static final Color TEXT_MUTED = new Color(0x8A8F98);
+    private static final Color TEXT_MUTED = new Color(0x9AA0A8);
     private static final Color OK = new Color(0x3BA55D);
     private static final Color ERROR = new Color(0xED4245);
 
@@ -73,19 +82,22 @@ public class ChatApp {
     }
 
     public static void main(String[] args) {
-        try {
-            UIManager.setLookAndFeel("javax.swing.plaf.nimbus.NimbusLookAndFeel");
-        } catch (Exception ignored) {
-            // стандартный LAF тоже подходит
+        boolean mac = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
+        if (mac) {
+            FlatMacDarkLaf.setup();
+        } else {
+            FlatDarkLaf.setup();
         }
+        // Единый размер шрифта: на macOS FlatLaf берёт системный шрифт (SF Pro)
+        UIManager.put("defaultFont", new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         String backend = System.getenv().getOrDefault("AGENT_BACKEND_URL", "http://localhost:8080/api");
         SwingUtilities.invokeLater(() -> new ChatApp(new ChatApi(backend), loadSessionId()).show());
     }
 
     private void show() {
-        frame = new JFrame("Kiselka Agent — локальный AI");
-        frame.setSize(920, 660);
-        frame.setMinimumSize(new Dimension(640, 480));
+        frame = new JFrame("Kiselka Agent");
+        frame.setSize(960, 680);
+        frame.setMinimumSize(new Dimension(660, 480));
         frame.setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
         frame.getContentPane().setBackground(BG);
         frame.setLayout(new BorderLayout());
@@ -95,8 +107,10 @@ public class ChatApp {
         frame.add(buildBottom(), BorderLayout.SOUTH);
 
         history.add(new Msg("agent",
-                "Привет! Я агент с заранее настроенными навыками. Спроси что-нибудь — "
-                        + "например: «повтори: привет» или «оформи заявку: Иванов, склад 3».", null));
+                "Привет! Я — Kiselka Agent, локальный AI-ассистент с настроенными навыками.\n\n"
+                        + "Нажми «Навыки» вверху или спроси: «что ты умеешь?» — покажу весь список.\n"
+                        + "Например: «повтори: привет», «сколько времени», "
+                        + "«настрой утреннюю газету» или «напечатай газету сейчас».", null));
         renderChat();
         startHealthWatch();
 
@@ -109,16 +123,29 @@ public class ChatApp {
     private JPanel buildHeader() {
         JPanel header = new JPanel(new BorderLayout());
         header.setBackground(PANEL);
-        header.setBorder(BorderFactory.createEmptyBorder(10, 14, 10, 14));
+        header.setBorder(BorderFactory.createEmptyBorder(12, 16, 12, 16));
 
-        JLabel title = new JLabel("💬 Kiselka Agent");
-        title.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 17));
+        JPanel titleBox = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        titleBox.setOpaque(false);
+        JLabel title = new JLabel("Kiselka Agent");
+        title.setFont(title.getFont().deriveFont(Font.BOLD, 16f));
         title.setForeground(TEXT_MAIN);
-        header.add(title, BorderLayout.WEST);
+        JLabel subtitle = new JLabel("локальный AI");
+        subtitle.setFont(subtitle.getFont().deriveFont(Font.PLAIN, 12f));
+        subtitle.setForeground(TEXT_MUTED);
+        titleBox.add(title);
+        titleBox.add(subtitle);
+        header.add(titleBox, BorderLayout.WEST);
 
-        statusLabel = new JLabel("<html><font color='#8A8F98'>●</font> подключение…</html>");
-        statusLabel.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
-        header.add(statusLabel, BorderLayout.EAST);
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        right.setOpaque(false);
+        JButton skillsButton = chipButton("Навыки");
+        skillsButton.addActionListener(e -> showSkills());
+        right.add(skillsButton);
+        statusLabel = new JLabel("<html><font color='#9AA0A8'>●</font> подключение…</html>");
+        statusLabel.setFont(statusLabel.getFont().deriveFont(Font.PLAIN, 12f));
+        right.add(statusLabel);
+        header.add(right, BorderLayout.EAST);
         return header;
     }
 
@@ -129,14 +156,14 @@ public class ChatApp {
         chatPane.setBackground(BG);
         JScrollPane scroll = new JScrollPane(chatPane);
         scroll.setBorder(BorderFactory.createEmptyBorder());
-        scroll.getVerticalScrollBar().setUnitIncrement(16);
+        scroll.getVerticalScrollBar().setUnitIncrement(18);
         return scroll;
     }
 
     private JPanel buildBottom() {
         JPanel bottom = new JPanel(new BorderLayout());
         bottom.setBackground(BG);
-        bottom.setBorder(BorderFactory.createEmptyBorder(8, 14, 12, 14));
+        bottom.setBorder(BorderFactory.createEmptyBorder(8, 16, 14, 16));
 
         chipsPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
         chipsPanel.setBackground(BG);
@@ -152,7 +179,8 @@ public class ChatApp {
         input.setForeground(TEXT_MAIN);
         input.setCaretColor(TEXT_MAIN);
         input.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(CHIP_BG), BorderFactory.createEmptyBorder(8, 10, 8, 10)));
+                BorderFactory.createLineBorder(PANEL.brighter()),
+                BorderFactory.createEmptyBorder(8, 10, 8, 10)));
         input.getInputMap().put(KeyStroke.getKeyStroke("ENTER"), "send");
         input.getActionMap().put("send", new AbstractAction() {
             @Override
@@ -168,8 +196,9 @@ public class ChatApp {
         g.weightx = 1.0;
         inputRow.add(new JScrollPane(input), g);
 
-        sendButton = chipButton("Отправить ➤");
+        sendButton = chipButton("Отправить");
         sendButton.setBackground(BUBBLE_USER);
+        sendButton.setForeground(Color.WHITE);
         sendButton.setOpaque(true);
         sendButton.addActionListener(e -> send());
         g = new GridBagConstraints();
@@ -182,11 +211,8 @@ public class ChatApp {
 
     private JButton chipButton(String text) {
         JButton button = new JButton(text);
-        button.setBackground(CHIP_BG);
-        button.setForeground(TEXT_MAIN);
         button.setFocusPainted(false);
         button.setBorderPainted(false);
-        button.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
         button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         return button;
     }
@@ -196,9 +222,11 @@ public class ChatApp {
     /** Пересобирает HTML всего диалога: пузыри + мета + автоскролл вниз. */
     private void renderChat() {
         StringBuilder html = new StringBuilder();
-        html.append("<html><body style='background:#1E1F22;font-family:\"Segoe UI\",sans-serif;'>");
+        html.append("<html><body marginwidth=14 marginheight=12")
+                .append(" style='background:#1B1C1F;")
+                .append("font-family:\"Helvetica Neue\",\"Segoe UI\",sans-serif;font-size:12pt;'>");
         if (history.isEmpty()) {
-            html.append("<p style='color:#8A8F98;margin:20px'>Диалог пуст</p>");
+            html.append("<p style='color:#9AA0A8'>Диалог пуст</p>");
         }
         for (Msg msg : history) {
             appendBubble(html, msg);
@@ -211,19 +239,26 @@ public class ChatApp {
     private void appendBubble(StringBuilder html, Msg msg) {
         boolean user = "user".equals(msg.role);
         boolean error = "error".equals(msg.role);
-        String bg = user ? "#4E8CFF" : error ? "#5C2B2E" : "#313438";
+        String bg = user ? "#4E8CFF" : error ? "#5C2B2E" : "#2B2D31";
         String fg = user || error ? "#FFFFFF" : "#E9EAEB";
         String align = user ? "right" : "left";
         String meta = msg.meta == null || msg.meta.isBlank() ? "" :
-                "<table width='100%' cellpadding='0' cellspacing='0'><tr><td align='" + align + "'>"
-                        + "<font color='#8A8F98' size='2'>" + escape(msg.meta) + "</font>"
+                "<table width='100%' cellpadding='0' cellspacing='0'>"
+                        + "<tr><td height='3'></td></tr>"
+                        + "<tr><td align='" + align + "'>"
+                        + "<font color='#9AA0A8' size='-1'>" + escape(msg.meta) + "</font>"
                         + "</td></tr></table>";
 
-        html.append("<table width='100%' cellpadding='2' cellspacing='0'><tr>")
-                .append("<td align='").append(align).append("'>")
-                .append("<table width='88%' bgcolor='").append(bg).append("' cellpadding='8' cellspacing='0'><tr><td>")
-                .append("<font color='").append(fg).append("'>").append(escape(msg.text)).append("</font>")
-                .append("</td></tr></table></td></tr></table>")
+        html.append("<table width='100%' cellpadding='0' cellspacing='0'>")
+                .append("<tr><td align='").append(align).append("'>")
+                // пузырь: ширина 80% от окна, отступы внутри 10px — текст не липнет к краям
+                .append("<table width='80%' bgcolor='").append(bg)
+                .append("' cellpadding='10' cellspacing='0'><tr><td>")
+                .append("<font color='").append(fg).append("'>").append(escape(msg.text))
+                .append("</font>")
+                .append("</td></tr></table></td></tr>")
+                .append("<tr><td height='8'></td></tr>")
+                .append("</table>")
                 .append(meta);
     }
 
@@ -232,6 +267,92 @@ public class ChatApp {
                 .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 .replace("\"", "&quot;");
         return out.replace("\n", "<br>");
+    }
+
+    // ── Окно «Навыки» ────────────────────────────────────────────────────────
+
+    /**
+     * Ответ на вопрос «что ты умеешь?»: список навыков берётся прямо из реестра
+     * бэкенда (GET /api/skills) — то же, что агент перечисляет в чате.
+     */
+    private void showSkills() {
+        JDialog dialog = new JDialog(frame, "Навыки агента", Dialog.ModalityType.MODELESS);
+        dialog.setSize(560, 600);
+        dialog.setLocationRelativeTo(frame);
+        dialog.setLayout(new BorderLayout());
+
+        JTextPane pane = new JTextPane();
+        pane.setContentType("text/html");
+        pane.setEditable(false);
+        pane.setBackground(BG);
+        pane.setText("<html><body style='background:#1B1C1F;color:#E9EAEB;"
+                + "font-family:\"Helvetica Neue\",\"Segoe UI\",sans-serif;font-size:12pt;"
+                + "margin:16px'><p>Загружаю навыки с бэкенда…</p></body></html>");
+        JScrollPane scroll = new JScrollPane(pane);
+        scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.getVerticalScrollBar().setUnitIncrement(18);
+        dialog.add(scroll, BorderLayout.CENTER);
+
+        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT));
+        footer.setBackground(PANEL);
+        JButton close = chipButton("Закрыть");
+        close.addActionListener(e -> dialog.dispose());
+        footer.add(close);
+        dialog.add(footer, BorderLayout.SOUTH);
+
+        new SwingWorker<List<ChatApi.SkillInfo>, Void>() {
+            @Override
+            protected List<ChatApi.SkillInfo> doInBackground() throws Exception {
+                return api.skills();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    pane.setText(skillsHtml(get()));
+                    pane.setCaretPosition(0);
+                } catch (Exception e) {
+                    String cause = e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
+                    pane.setText("<html><body style='background:#1B1C1F;color:#E9EAEB;"
+                            + "font-family:\"Helvetica Neue\",\"Segoe UI\",sans-serif;font-size:12pt;"
+                            + "margin:16px'><p>Не удалось получить список навыков: " + escape(cause)
+                            + "</p><p style='color:#9AA0A8'>Проверь, запущен ли бэкенд (" + startScriptName()
+                            + "), и открой окно ещё раз.</p></body></html>");
+                }
+            }
+        }.execute();
+
+        dialog.setVisible(true);
+    }
+
+    private String skillsHtml(List<ChatApi.SkillInfo> skills) {
+        StringBuilder html = new StringBuilder();
+        html.append("<html><body style='background:#1B1C1F;color:#E9EAEB;")
+                .append("font-family:\"Helvetica Neue\",\"Segoe UI\",sans-serif;font-size:12pt;")
+                .append("margin:16px'>");
+        html.append("<p><b>Вот всё, что я умею</b> <font color='#9AA0A8' size='-1'>(")
+                .append(skills.size()).append(" навык").append(skills.size() == 1 ? "" : "ов")
+                .append(")</font></p>");
+        for (ChatApi.SkillInfo skill : skills) {
+            html.append("<table width='100%' cellpadding='0' cellspacing='0'>")
+                    .append("<tr><td height='8'></td></tr></table>")
+                    .append("<table width='100%' bgcolor='#2B2D31' cellpadding='10' cellspacing='0'>")
+                    .append("<tr><td>")
+                    .append("<font color='#E9EAEB'><b>").append(escape(skill.name())).append("</b></font>")
+                    .append(" <font color='#4E8CFF' size='-1'>")
+                    .append("prompt".equals(skill.type()) ? "промпт-навык" : "кодовый навык").append("</font>")
+                    .append("<br><font color='#E9EAEB'>").append(escape(skill.description()))
+                    .append("</font>");
+            if (!skill.parameters().isEmpty()) {
+                html.append("<br><font color='#9AA0A8' size='-1'>параметры: ")
+                        .append(escape(String.join(", ", skill.parameters()))).append("</font>");
+            }
+            html.append("</td></tr></table>");
+        }
+        html.append("<p style='color:#9AA0A8'>Попробуй прямо в чате: «что ты умеешь?», "
+                + "«сколько времени», «настрой утреннюю газету».</p>");
+        html.append("</body></html>");
+        return html.toString();
     }
 
     // ── Диалог с бэкендом ────────────────────────────────────────────────────
@@ -266,7 +387,7 @@ public class ChatApp {
                 } catch (Exception e) {
                     String cause = e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
                     history.add(new Msg("error", "Не удалось получить ответ: " + cause
-                            + "\nПроверь, запущен ли бэкенд (start-agent.bat).", null));
+                            + "\nПроверь, запущен ли бэкенд (" + startScriptName() + ").", null));
                     renderChat();
                     showChips(List.of());
                 } finally {
@@ -274,6 +395,18 @@ public class ChatApp {
                 }
             }
         }.execute();
+    }
+
+    /** Имя скрипта запуска бэкенда под текущую ОС — для подсказок при ошибках. */
+    private static String startScriptName() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (os.contains("mac")) {
+            return "start-agent.sh из папки KiselkaAgent";
+        }
+        if (os.contains("win")) {
+            return "start-agent.bat";
+        }
+        return "start-agent.sh";
     }
 
     /** Чипы-подсказки: клик по чипу сразу отправляет его текст как сообщение. */
@@ -316,7 +449,7 @@ public class ChatApp {
                 }
                 if (attempt == 2) {
                     SwingUtilities.invokeLater(() -> setStatus(false,
-                            "нет связи с бэкендом — запусти start-agent.bat"));
+                            "нет связи с бэкендом — запусти " + startScriptName()));
                 }
                 try {
                     Thread.sleep(2000);
