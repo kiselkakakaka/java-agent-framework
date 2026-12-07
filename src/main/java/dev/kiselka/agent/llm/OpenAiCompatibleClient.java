@@ -1,13 +1,17 @@
 package dev.kiselka.agent.llm;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.UnknownContentTypeException;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -43,10 +47,18 @@ public class OpenAiCompatibleClient implements LlmClient {
 
     @Override
     public String complete(List<ChatMessage> messages, LlmOptions options) {
-        Map<String, Object> body = Map.of(
-                "model", props.model(),
-                "messages", messages,
-                "temperature", options.temperature());
+        Map<String, Object> body = props.reasoningEffort() == null || props.reasoningEffort().isBlank()
+                ? Map.of(
+                        "model", props.model(),
+                        "messages", messages,
+                        "temperature", options.temperature())
+                : Map.of(
+                        "model", props.model(),
+                        "messages", messages,
+                        "temperature", options.temperature(),
+                        // «Размышляющие» модели (Qwen3/3.5, DeepSeek-R1...) жгут контекст
+                        // на цепочку мыслей: режем объём размышлений силой этого параметра
+                        "reasoning_effort", props.reasoningEffort());
 
         try {
             OpenAiResponse response = rest.post()
@@ -74,18 +86,40 @@ public class OpenAiCompatibleClient implements LlmClient {
                 log.debug("Срезан блок <think> из ответа модели");
             }
             return content;
+        } catch (UnknownContentTypeException e) {
+            // У Ollama ответы на ошибки идут как application/octet-stream: стандартный
+            // парсер падает с криптичной ошибкой вместо текста проблемы — показываем тело
+            log.error("Ошибка вызова LLM: {}", e.getMessage());
+            throw new LlmException("LLM вернула нестандартный ответ ("
+                    + e.getContentType() + "): " + snippet(new String(e.getResponseBody(), StandardCharsets.UTF_8)), e);
+        } catch (HttpStatusCodeException e) {
+            log.error("Ошибка вызова LLM: {} {}", e.getStatusCode(), e.getResponseBodyAsString());
+            throw new LlmException("LLM вернула " + e.getStatusCode()
+                    + ": " + snippet(e.getResponseBodyAsString()), e);
         } catch (RestClientException e) {
             log.error("Ошибка вызова LLM: {}", e.getMessage());
             throw new LlmException("Не удалось обратиться к LLM: " + e.getMessage(), e);
         }
     }
 
+    // reasoning: «размышляющие» модели отдают мысли отдельным полем рядом с content
+    @JsonIgnoreProperties(ignoreUnknown = true)
     record OpenAiResponse(List<Choice> choices) {
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     record Choice(Message message) {
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     record Message(String role, String content) {
+    }
+
+    private static String snippet(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String t = raw.strip();
+        return t.length() > 300 ? t.substring(0, 300) + "…" : t;
     }
 }

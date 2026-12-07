@@ -95,6 +95,7 @@ REM ── 5. Скрипты запуска и ярлыки ──────�
 echo  [5/6] Создаю ярлыки и скрипты запуска...
 
 > "%ROOT%\start-agent.bat" echo @echo off
+>>"%ROOT%\start-agent.bat" echo set "AGENT_LLM_MODEL=%MODEL%"
 >>"%ROOT%\start-agent.bat" echo start "Kiselka Agent backend" /min "%JAVA_ABS%" -Dfile.encoding=UTF-8 -jar "%ROOT%\java-agent-framework.jar" --spring.profiles.active=local --server.port=8080
 >>"%ROOT%\start-agent.bat" echo echo Kiselka Agent backend запущен в свернутом окне.
 
