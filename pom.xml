@@ -46,7 +46,9 @@
         <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
-            <scope>test</scope>
+            <!-- runtime, а не test: локальный профиль (application-local.yml)
+                 хранит данные в файловой H2, чтобы рабочий стол работал без PostgreSQL -->
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

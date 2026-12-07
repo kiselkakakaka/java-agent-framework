@@ -65,7 +65,15 @@ public class OpenAiCompatibleClient implements LlmClient {
             if (response == null || response.choices() == null || response.choices().isEmpty()) {
                 throw new LlmException("LLM вернула пустой ответ");
             }
-            return response.choices().get(0).message().content();
+            String content = response.choices().get(0).message().content();
+            // Гибридные модели (Qwen3/Qwen3.5 через Ollama) могут выдавать цепочку
+            // размышлений в <think>...</think>: каркасу она не нужна и ломает
+            // JSON-парсинг роутера и парсера — срезаем. Для остальных моделей no-op.
+            if (content != null && content.contains("<think>")) {
+                content = content.replaceAll("(?s)<think>.*?</think>", "").trim();
+                log.debug("Срезан блок <think> из ответа модели");
+            }
+            return content;
         } catch (RestClientException e) {
             log.error("Ошибка вызова LLM: {}", e.getMessage());
             throw new LlmException("Не удалось обратиться к LLM: " + e.getMessage(), e);

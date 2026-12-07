@@ -1,0 +1,35 @@
+# Локальный профиль: агент работает полностью офлайн на собственной машине.
+# Запуск: java -jar java-agent-framework-0.1.0.jar --spring.profiles.active=local
+# Требуется Ollama (ollama.com) и модель: ollama pull qwen3.5:4b (~3.5 ГБ)
+#
+# Все параметры переопределяются переменными окружения:
+#   AGENT_LLM_BASE_URL / AGENT_LLM_MODEL / AGENT_LLM_API_KEY / AGENT_DB_URL
+spring:
+  datasource:
+    # Файловая H2 в режиме PostgreSQL: данные в ./data/agentdb — PostgreSQL не нужен.
+    # Те же Liquibase-чейнджлоги, что и для настоящего Postgres.
+    url: ${AGENT_DB_URL:jdbc:h2:file:./data/agentdb;MODE=PostgreSQL;DB_CLOSE_DELAY=-1}
+    username: sa
+    password: ""
+
+agent:
+  llm:
+    # Локальная Ollama: бесплатная модель без ключей и лимитов
+    base-url: ${AGENT_LLM_BASE_URL:http://localhost:11434/v1}
+    api-key: ${AGENT_LLM_API_KEY:local}
+    # 4B — баланс качества/скорости (8 ГБ ОЗУ). Слабее ПК: qwen3.5:2b.
+    # Мощнее (16 ГБ+/GPU): qwen3.5:9b — заметно умнее на роутинге и JSON.
+    model: ${AGENT_LLM_MODEL:qwen3.5:4b}
+    temperature: 0.3
+    # Локальный инференс на CPU медленнее облака — даём больше времени
+    timeout-seconds: 300
+
+  suggestions:
+    # Каждый лишний вызов локальной модели — секунды ожидания: чипы выключены.
+    # Верни true на быстрой машине (GPU), если нужны подсказки.
+    enabled: false
+
+  newspaper:
+    # Газета требует интернет и много LLM-вызовов — в офлайн-режиме не нужна
+    enabled: false
+    print-mode: "off"

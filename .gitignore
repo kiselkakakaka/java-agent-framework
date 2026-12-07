@@ -16,3 +16,10 @@ target/
 ### Logs / OS ###
 *.log
 .DS_Store
+
+### Desktop chat + local profile ###
+desktop/target/
+data/
+*.mv.db
+*.trace.db
+installer/KiselkaAgent-setup.exe
