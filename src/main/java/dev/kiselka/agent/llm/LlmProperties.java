@@ -8,9 +8,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param reasoningEffort сила «размышлений» reasoning-моделей (none/low/medium/high);
  *                        null — параметр не отправляется (облачные модели и старые Ollama)
  * @param thinkMode       управление «размышлениями» гибридных моделей (Qwen3/3.5):
- *                        off — в системный промпт добавляется мягкий переключатель
- *                        /no_think, модель отвечает сразу без цепочки мыслей (быстрее);
- *                        null/auto — модель решает сама
+ *                        off — на Ollama отправляется reasoning_effort=none (qwen3.5
+ *                        игнорирует мягкий переключатель /no_think — проверено), ответы
+ *                        приходят сразу, без цепочки мыслей; null/auto — модель решает сама
  */
 @ConfigurationProperties(prefix = "agent.llm")
 public record LlmProperties(

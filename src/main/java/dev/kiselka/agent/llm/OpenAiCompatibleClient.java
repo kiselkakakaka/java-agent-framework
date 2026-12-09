@@ -14,7 +14,9 @@ import org.springframework.web.client.UnknownContentTypeException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -51,18 +53,24 @@ public class OpenAiCompatibleClient implements LlmClient {
     @Override
     public String complete(List<ChatMessage> messages, LlmOptions options) {
         List<ChatMessage> effective = applyThinkMode(messages);
-        Map<String, Object> body = props.reasoningEffort() == null || props.reasoningEffort().isBlank()
-                ? Map.of(
-                        "model", props.model(),
-                        "messages", effective,
-                        "temperature", options.temperature())
-                : Map.of(
-                        "model", props.model(),
-                        "messages", effective,
-                        "temperature", options.temperature(),
-                        // «Размышляющие» модели (Qwen3/3.5, DeepSeek-R1...) жгут контекст
-                        // на цепочку мыслей: режем объём размышлений силой этого параметра
-                        "reasoning_effort", props.reasoningEffort());
+        // think-mode=off: размышления гибридных моделей выключены. Qwen3.5 мягкий
+        // переключатель /no_think игнорирует (проверено на Ollama), поэтому на Ollama
+        // дополнительно шлём reasoning_effort=none — Ollama маппит его на полное
+        // отключение цепочки мыслей. Облачным провайдерам reasoning_effort не
+        // отправляем: у них другая семантика параметра и риск 400.
+        boolean thinkOff = "off".equalsIgnoreCase(props.thinkMode());
+        boolean ollamaBase = props.baseUrl().toLowerCase(Locale.ROOT).contains("11434")
+                || props.baseUrl().toLowerCase(Locale.ROOT).contains("ollama");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", props.model());
+        body.put("messages", effective);
+        body.put("temperature", options.temperature());
+        if (props.reasoningEffort() != null && !props.reasoningEffort().isBlank()) {
+            // явная настройка побеждает: сила размышлений (none/low/medium/high)
+            body.put("reasoning_effort", props.reasoningEffort());
+        } else if (thinkOff && ollamaBase) {
+            body.put("reasoning_effort", "none");
+        }
 
         try {
             OpenAiResponse response = rest.post()
