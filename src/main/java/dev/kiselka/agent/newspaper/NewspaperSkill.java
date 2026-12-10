@@ -60,7 +60,13 @@ public class NewspaperSkill implements Skill {
                                 + "новости, курсы валют",
                         "погода по Москве, новости, курсы валют"),
                 SkillParameter.optional("city", "string",
-                        "Город для рубрики погоды", "Москва"));
+                        "Город пользователя: для погоды и локальных данных выпуска", "Москва"),
+                SkillParameter.optional("likes", "string",
+                        "Что пользователь любит читать: темы, на которых ведущий делает акценты",
+                        "технологии и космос"),
+                SkillParameter.optional("dislikes", "string",
+                        "Что пользователь не любит: эти темы не попадают в выпуск",
+                        "спорт и шоу-бизнес"));
     }
 
     @Override
@@ -82,7 +88,12 @@ public class NewspaperSkill implements Skill {
         String city = context.arg("city").isBlank()
                 ? NewspaperService.extractCity(sections)
                 : context.arg("city");
-        NewspaperService.ConfigureResult result = service.configure(sections, city);
+        NewspaperService.ConfigureResult result = service.configure(
+                sections, city, context.arg("likes"), context.arg("dislikes"));
+        if (result.profileQuestion() != null) {
+            // первый запуск: собираем город и вкусы для персонального выпуска
+            return SkillResult.of(result.profileQuestion(), Map.of("needs_profile", true));
+        }
         if (result.enabled().isEmpty()) {
             return SkillResult.plain("Не распознал ни одной рубрики из «" + sections + "». "
                     + "Доступные рубрики:\n" + result.message()

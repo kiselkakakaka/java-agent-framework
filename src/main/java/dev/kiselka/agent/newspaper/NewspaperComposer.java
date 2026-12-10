@@ -4,6 +4,7 @@ import dev.kiselka.agent.llm.ChatMessage;
 import dev.kiselka.agent.llm.LlmClient;
 import dev.kiselka.agent.llm.LlmException;
 import dev.kiselka.agent.llm.LlmOptions;
+import dev.kiselka.agent.profile.UserProfile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -12,6 +13,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 /**
  * Редактор выпуска: собирает данные рубрик в промпт, LLM пишет газету.
@@ -44,12 +46,22 @@ public class NewspaperComposer {
     }
 
     public ComposeResult compose(LocalDate date, List<SectionSnapshot> snapshots) {
+        return compose(date, snapshots, Optional.empty());
+    }
+
+    /**
+     * Выпуск с профилем читателя: ведущий-редактор получает не только данные
+     * рубрик, но и кто его читает (город, что любит/не любит) — из профиля,
+     * собранного при первом запуске газеты и сохранённого в БД.
+     */
+    public ComposeResult compose(LocalDate date, List<SectionSnapshot> snapshots,
+                                 Optional<UserProfile> profile) {
         String dataBlock = buildDataBlock(snapshots);
         String text;
         boolean byLlm;
         try {
             text = llm.complete(List.of(
-                    ChatMessage.system(SYSTEM_PROMPT),
+                    ChatMessage.system(editorPrompt(profile)),
                     ChatMessage.user("Выпуск на " + TextLayout.formatDate(date)
                             + ".\n\nДанные рубрик:\n\n" + dataBlock)),
                     LlmOptions.of(0.7));
@@ -62,6 +74,22 @@ public class NewspaperComposer {
             byLlm = false;
         }
         return new ComposeResult(text, buildHtml(date, text), byLlm);
+    }
+
+    /**
+     * Промпт ведущего-редактора: базовые правила + персонализация. Профиль
+     * читателя (город, вкусы) подмешивается только если он уже заполнен —
+     * до первого запуска газета собирается по общим правилам.
+     */
+    String editorPrompt(Optional<UserProfile> profile) {
+        String reader = profile.map(UserProfile::asPromptText).orElse("");
+        if (reader.isBlank()) {
+            return SYSTEM_PROMPT;
+        }
+        return SYSTEM_PROMPT + "\n\nЧитатель выпуска: " + reader
+                + "\nПерсонализация: делай акцент на любимых темах читателя; нелюбимые темы не "
+                + "включай вовсе или упоминай одной строкой без деталей. Все локальные данные "
+                + "(погода, города в новостях) — по городу читателя.";
     }
 
     /** Данные рубрик в промпт: заголовок + тело, сбои честно помечены. */

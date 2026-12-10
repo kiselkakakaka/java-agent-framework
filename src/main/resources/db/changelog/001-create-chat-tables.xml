@@ -69,10 +69,8 @@
                 <constraints nullable="false"/>
             </column>
         </createTable>
-        <!-- На настоящем PostgreSQL JSON-колонка становится JSONB -->
-        <modifySql dbms="postgresql">
-            <replace replace="VARCHAR(10000)" with="JSONB"/>
-        </modifySql>
+        <!-- collected — строка JSON на обеих СУБД: JSONB потребовал бы
+             отдельного каста в коде и разных схем для H2 и PostgreSQL -->
     </changeSet>
 
     <!-- Трейс роутинга: видно, куда какое сообщение ушло — навык, ассистент или ошибка,
@@ -111,9 +109,6 @@
         <createIndex tableName="routing_trace" indexName="idx_trace_skill">
             <column name="skill_name"/>
         </createIndex>
-        <modifySql dbms="postgresql">
-            <replace replace="VARCHAR(10000)" with="JSONB"/>
-        </modifySql>
     </changeSet>
 
 </databaseChangeLog>

@@ -7,5 +7,6 @@
 
     <include file="db/changelog/001-create-chat-tables.xml"/>
     <include file="db/changelog/002-create-newspaper-tables.xml"/>
+    <include file="db/changelog/003-create-user-profile.xml"/>
 
 </databaseChangeLog>

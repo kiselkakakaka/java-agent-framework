@@ -11,13 +11,14 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Чат-навык газеты: настройка подписки свободным текстом, выпуск с печатью,
- * показ последнего выпуска и статус.
+ * Чат-навык газеты: настройка подписки свободным текстом, профиль читателя
+ * при первом запуске, выпуск с печатью, показ последнего выпуска и статус.
  */
 class NewspaperSkillTest {
 
@@ -31,7 +32,7 @@ class NewspaperSkillTest {
 
     @Test
     void configureEnablesRecognizedSectionsWithCity() {
-        when(service.configure(eq("погода по Москве, новости"), eq("Москва")))
+        when(service.configure(eq("погода по Москве, новости"), eq("Москва"), any(), any()))
                 .thenReturn(new NewspaperService.ConfigureResult(
                         List.of(new SectionConfig("weather", "Погода", true, Map.of("city", "Москва")),
                                 new SectionConfig("news", "Новости", true, Map.of())),
@@ -51,20 +52,51 @@ class NewspaperSkillTest {
     }
 
     @Test
+    void firstRunAsksForCityAndTastesBeforeConfiguring() {
+        when(service.configure(eq(""), eq(""), any(), any()))
+                .thenReturn(new NewspaperService.ConfigureResult(
+                        List.of(), "", NewspaperService.PROFILE_QUESTION));
+
+        SkillResult result = skill.execute(ctx(Map.of("action", "configure")));
+
+        assertThat(result.text())
+                .contains("в каком городе живёшь")
+                .contains("не любишь")
+                .contains("Казани");
+        assertThat(result.meta().get("needs_profile")).isEqualTo(true);
+    }
+
+    @Test
+    void profileAnswersArePassedToConfigure() {
+        when(service.configure(eq(""), eq("Казань"), eq("технологии"), eq("спорт")))
+                .thenReturn(new NewspaperService.ConfigureResult(
+                        List.of(new SectionConfig("weather", "Погода", true, Map.of("city", "Казань"))),
+                        ""));
+
+        skill.execute(ctx(Map.of(
+                "action", "configure",
+                "city", "Казань",
+                "likes", "технологии",
+                "dislikes", "спорт")));
+
+        verify(service).configure("", "Казань", "технологии", "спорт");
+    }
+
+    @Test
     void cityFallbackParsedFromSectionsText() {
-        when(service.configure(eq("погода по москве"), eq("Москве")))
+        when(service.configure(eq("погода по москве"), eq("Москве"), any(), any()))
                 .thenReturn(new NewspaperService.ConfigureResult(
                         List.of(new SectionConfig("weather", "Погода", true, Map.of("city", "Москве"))),
                         ""));
 
         skill.execute(ctx(Map.of("action", "configure", "sections", "погода по москве")));
 
-        verify(service).configure("погода по москве", "Москве");
+        verify(service).configure("погода по москве", "Москве", "", "");
     }
 
     @Test
     void unknownSectionsAreRejectedWithHints() {
-        when(service.configure(eq("гороскопы"), eq("")))
+        when(service.configure(eq("гороскопы"), eq(""), any(), any()))
                 .thenReturn(new NewspaperService.ConfigureResult(List.of(), "- weather ..."));
 
         SkillResult result = skill.execute(ctx(Map.of("action", "configure", "sections", "гороскопы")));

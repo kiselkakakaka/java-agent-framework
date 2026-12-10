@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- Профиль пользователя газеты: одна строка на установку (локальный агент
+         обслуживает одного человека за этим ПК). Город нужен для актуальных
+         данных рубрик (погода, локальные новости), вкусы — для персонализации
+         выпуска ведущим-редактором. Заполняется при первом запуске газеты
+         из ответов пользователя, хранится между перезапусками. -->
+    <changeSet id="003-1" author="kiselka">
+        <createTable tableName="user_profile">
+            <column name="id" type="INT">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="city" type="VARCHAR(100)"/>
+            <column name="likes" type="VARCHAR(2000)"/>
+            <column name="dislikes" type="VARCHAR(2000)"/>
+            <!-- вопрос о вкусе уже задавался: не задан повторно навязчиво -->
+            <column name="asked" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE"
+                    defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+    </changeSet>
+
+</databaseChangeLog>

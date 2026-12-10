@@ -111,6 +111,7 @@ class NewspaperPersistenceTest {
         jdbc.update("DELETE FROM newspaper_issue");
         jdbc.update("DELETE FROM newspaper_section_data");
         jdbc.update("DELETE FROM newspaper_section");
+        jdbc.update("DELETE FROM user_profile");
     }
 
     private int count(String table) {
@@ -219,6 +220,55 @@ class NewspaperPersistenceTest {
         assertThat(store.enabledSections()).hasSize(2);
         assertThat(store.section("weather").orElseThrow().params())
                 .containsEntry("city", "Москва");
+    }
+
+    @Test
+    void firstConfigureWithoutDataAsksForProfileOnce() {
+        NewspaperService.ConfigureResult first = service.configure("погода и новости", null);
+        assertThat(first.profileQuestion()).isNotNull().contains("городе");
+
+        NewspaperService.ConfigureResult second = service.configure("погода и новости", null);
+        assertThat(second.profileQuestion()).as("второй раз навязчиво не спрашиваем").isNull();
+    }
+
+    @Test
+    void profileAnswersPersistAndPersonalizeWeather() {
+        when(llm.complete(anyList(), any())).thenReturn("ПЕРСОНАЛЬНЫЙ ВЫПУСК");
+
+        // первый запуск: город и вкусы переданы — сохраняются в user_profile
+        service.configure("погода и новости", "Казань", "технологии", "спорт");
+        var profile = jdbc.queryForMap("SELECT city, likes, dislikes FROM user_profile WHERE id = 1");
+        assertThat(profile.get("city")).isEqualTo("Казань");
+        assertThat(profile.get("likes")).isEqualTo("технологии");
+        assertThat(profile.get("dislikes")).isEqualTo("спорт");
+
+        // погода без явного города берёт город из профиля
+        store.upsertSection("weather", "Погода", true, Map.of());
+        service.collectAll();
+
+        // второй configure: вкусы не переданы — прежние не затираются
+        service.configure("погода", null, null, null);
+        var after = jdbc.queryForMap("SELECT likes FROM user_profile WHERE id = 1");
+        assertThat(after.get("likes")).isEqualTo("технологии");
+    }
+
+    @Test
+    void publishPassesReaderProfileToComposer() {
+        when(llm.complete(anyList(), any())).thenReturn("ВЫПУСК");
+        service.configure("погода", "Сочи", "море", null);
+        store.upsertSection("weather", "Погода", true, Map.of());
+        service.collectAll();
+
+        service.publishNow(false);
+
+        org.mockito.ArgumentCaptor<List<dev.kiselka.agent.llm.ChatMessage>> captor =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(llm).complete(captor.capture(), any());
+        String system = captor.getValue().get(0).content();
+        assertThat(system)
+                .contains("живёт в Сочи")
+                .contains("любит: море")
+                .contains("Персонализация");
     }
 
     @Test

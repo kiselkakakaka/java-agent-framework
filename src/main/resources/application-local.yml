@@ -3,16 +3,29 @@
 # Требуется Ollama (ollama.com) и модель: ollama pull qwen3.5:2b (~2 ГБ)
 #
 # Все параметры переопределяются переменными окружения:
-#   AGENT_LLM_BASE_URL / AGENT_LLM_MODEL / AGENT_LLM_API_KEY / AGENT_DB_URL
+#   AGENT_LLM_BASE_URL / AGENT_LLM_MODEL / AGENT_LLM_API_KEY
+#   AGENT_PG_ENABLED / AGENT_PG_PORT / AGENT_PG_DATA / AGENT_DB_URL
 spring:
   datasource:
-    # Файловая H2 в режиме PostgreSQL: данные в ./data/agentdb — PostgreSQL не нужен.
-    # Те же Liquibase-чейнджлоги, что и для настоящего Postgres.
+    # Файловая H2 — запасной источник: работает ТОЛЬКО при
+    # agent.postgres.enabled=false (AGENT_PG_ENABLED=false); туда же можно
+    # поставить внешний PostgreSQL через AGENT_DB_URL. По умолчанию адрес
+    # берётся у встроенного PostgreSQL (DataSourceConfig @DependsOn("pgLauncher")).
     url: ${AGENT_DB_URL:jdbc:h2:file:./data/agentdb;MODE=PostgreSQL;DB_CLOSE_DELAY=-1}
     username: sa
     password: ""
 
 agent:
+  postgres:
+    # Свой PostgreSQL вместо файловой H2: binaries уже внутри jar (при установке
+    # докачивать нечего), при каждом запуске бэкенд сам поднимает сервер на
+    # 127.0.0.1, кластер в data/postgres переживает перезапуски. Всё — диалоги,
+    # уточнения, трейсы, газета, профиль читателя — лежит в PostgreSQL.
+    enabled: ${AGENT_PG_ENABLED:true}
+    port: ${AGENT_PG_PORT:54329}
+    data-dir: ${AGENT_PG_DATA:./data/postgres}
+    db-name: kiselka
+    user: kiselka
   llm:
     # Локальная Ollama: бесплатная модель без ключей и лимитов
     base-url: ${AGENT_LLM_BASE_URL:http://localhost:11434/v1}

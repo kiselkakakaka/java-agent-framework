@@ -24,9 +24,10 @@
                 <constraints nullable="false"/>
             </column>
         </createTable>
-        <modifySql dbms="postgresql">
-            <replace replace="VARCHAR(2000)" with="JSONB"/>
-        </modifySql>
+        <!-- Параметры рубрик хранятся строкой JSON (VARCHAR) на обеих СУБД:
+             код пишет её как строку, JSONB потребовал бы отдельного каста
+             и схемы для H2/PostgreSQL — ради полей, которые мы не запрашиваем
+             нативными операторами PostgreSQL -->
     </changeSet>
 
     <!-- Снимки данных рубрик: планировщик собирает их в течение дня,

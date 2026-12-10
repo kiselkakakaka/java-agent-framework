@@ -68,6 +68,31 @@ class NewspaperComposerTest {
     }
 
     @Test
+    void editorPromptIncludesReaderProfile() {
+        ArgumentCaptor<List<ChatMessage>> captor = ArgumentCaptor.forClass(List.class);
+        when(llm.complete(anyList(), any())).thenReturn("выпуск");
+
+        composer.compose(LocalDate.of(2026, 11, 26), snapshots,
+                java.util.Optional.of(new dev.kiselka.agent.profile.UserProfile(
+                        "Казань", "технологии и космос", "спорт", null)));
+
+        verify(llm).complete(captor.capture(), any(LlmOptions.class));
+        assertThat(captor.getValue().get(0).content())
+                .contains("живёт в Казань")
+                .contains("любит: технологии и космос")
+                .contains("не любит: спорт")
+                .contains("Персонализация");
+    }
+
+    @Test
+    void editorPromptStaysGenericWithoutProfile() {
+        assertThat(composer.editorPrompt(java.util.Optional.empty()))
+                .isEqualTo(composer.editorPrompt(java.util.Optional.of(
+                        new dev.kiselka.agent.profile.UserProfile("", "", "", null))))
+                .doesNotContain("Персонализация");
+    }
+
+    @Test
     void fallbackDraftWhenLlmIsDown() {
         when(llm.complete(anyList(), any())).thenThrow(new LlmException("LLM недоступна"));
 

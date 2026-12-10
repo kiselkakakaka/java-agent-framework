@@ -1,5 +1,7 @@
 package dev.kiselka.agent.newspaper;
 
+import dev.kiselka.agent.profile.UserProfile;
+import dev.kiselka.agent.profile.UserProfileService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -31,19 +33,28 @@ public class NewspaperService {
             "news", List.of("новост", "news", "лента", "сми", "заголов", "пресс"),
             "currency", List.of("валют", "курс", "currency", "доллар", "евро", "юан"));
 
+    /** Вопрос при первом запуске газеты: город и вкусы — для персонального выпуска. */
+    public static final String PROFILE_QUESTION =
+            "Чтобы газета была твоей, а не средней по больнице, скажи одним сообщением: "
+                    + "в каком городе живёшь, что любишь читать, что не любишь. Например: "
+                    + "«Я в Казани, люблю технологии и космос, не люблю спорт». Вкусы необязательны — "
+                    + "можно просто: «настрой газету, я в Казани».";
+
     private final SectionStore store;
     private final CollectorRegistry collectors;
     private final NewspaperComposer composer;
     private final PrinterService printer;
+    private final UserProfileService profiles;
     private final NewspaperProperties props;
 
     public NewspaperService(SectionStore store, CollectorRegistry collectors,
                             NewspaperComposer composer, PrinterService printer,
-                            NewspaperProperties props) {
+                            UserProfileService profiles, NewspaperProperties props) {
         this.store = store;
         this.collectors = collectors;
         this.composer = composer;
         this.printer = printer;
+        this.profiles = profiles;
         this.props = props;
     }
 
@@ -53,7 +64,7 @@ public class NewspaperService {
     public Map<String, SectionSnapshot> collectAll() {
         Map<String, SectionSnapshot> fresh = new LinkedHashMap<>();
         for (SectionConfig section : store.enabledSections()) {
-            fresh.put(section.id(), collectOne(section));
+            fresh.put(section.id(), collectOne(withProfileCity(section)));
         }
         log.info("Сбор данных завершён: {} рубрик, ок: {}", fresh.size(),
                 fresh.values().stream().filter(SectionSnapshot::ok).count());
@@ -97,7 +108,9 @@ public class NewspaperService {
      */
     public PublishResult publishNow(boolean print) {
         LocalDate today = LocalDate.now();
-        List<SectionConfig> sections = store.enabledSections();
+        List<SectionConfig> sections = store.enabledSections().stream()
+                .map(this::withProfileCity)
+                .toList();
         if (sections.isEmpty()) {
             throw new IllegalStateException("В подписке нет рубрик — настрой газету: скажи агенту, "
                     + "что хочешь видеть в утренней газете (погода, новости, курсы валют).");
@@ -112,7 +125,7 @@ public class NewspaperService {
                 snapshots.add(collectOne(section));
             }
         }
-        NewspaperComposer.ComposeResult composed = composer.compose(today, snapshots);
+        NewspaperComposer.ComposeResult composed = composer.compose(today, snapshots, profiles.get());
         List<String> sectionIds = sections.stream().map(SectionConfig::id).toList();
         store.saveIssue(today, String.join(", ", sectionIds), composed.text(), composed.html());
 
@@ -141,14 +154,39 @@ public class NewspaperService {
 
     // ---------- настройка подписки ----------
 
-    public record ConfigureResult(List<SectionConfig> enabled, String message) {
+    public record ConfigureResult(List<SectionConfig> enabled, String message, String profileQuestion) {
+
+        /** Совместимость: результат без вопроса о профиле. */
+        public ConfigureResult(List<SectionConfig> enabled, String message) {
+            this(enabled, message, null);
+        }
     }
 
     /**
      * Настройка подписки свободным текстом: «погода по Москве, новости, курсы валют».
      * Рубрики сопоставляются сборщикам по ключевым словам; для погоды — город.
+     * При первом запуске (профиль в БД пуст, данных не передано) газета не
+     * настраивается молча, а спрашивает город и вкусы — ответ сохраняется в
+     * user_profile и дальше персонализирует каждый выпуск.
      */
     public ConfigureResult configure(String sectionsText, String city) {
+        return configure(sectionsText, city, null, null);
+    }
+
+    public ConfigureResult configure(String sectionsText, String city, String likes, String dislikes) {
+        Optional<UserProfile> existing = profiles.get();
+        boolean noUserData = (city == null || city.isBlank())
+                && (likes == null || likes.isBlank())
+                && (dislikes == null || dislikes.isBlank());
+        if (noUserData && existing.isEmpty()) {
+            // строка профиля ещё не создана: вопрос задаётся единожды — markAsked
+            // её создаёт, и следующий configure уже не отвлекает пользователя
+            profiles.markAsked();
+            log.info("Первый запуск газеты: спрашиваю город и вкусы для персонального выпуска");
+            return new ConfigureResult(List.of(), describeAvailable(), PROFILE_QUESTION);
+        }
+        profiles.save(city, likes, dislikes);
+
         String lower = sectionsText == null ? "" : sectionsText.toLowerCase(Locale.ROOT);
         List<SectionConfig> enabled = new ArrayList<>();
         for (SectionCollector collector : collectors.all()) {
@@ -156,7 +194,7 @@ public class NewspaperService {
                 continue;
             }
             Map<String, String> params = new LinkedHashMap<>();
-            store.section(collector.sectionId()).ifPresent(existing -> params.putAll(existing.params()));
+            store.section(collector.sectionId()).ifPresent(existingSection -> params.putAll(existingSection.params()));
             if ("weather".equals(collector.sectionId()) && city != null && !city.isBlank()) {
                 params.put("city", city.strip());
             }
@@ -166,7 +204,20 @@ public class NewspaperService {
         if (enabled.isEmpty()) {
             log.info("Настройка газеты: не распознано ни одной рубрики в «{}»", sectionsText);
         }
-        return new ConfigureResult(enabled, describeAvailable());
+        return new ConfigureResult(enabled, describeAvailable(), null);
+    }
+
+    /** Город из профиля подставляется погоде, если у рубрики город не задан явно. */
+    private SectionConfig withProfileCity(SectionConfig section) {
+        if (!"weather".equals(section.id()) || section.params().containsKey("city")) {
+            return section;
+        }
+        Map<String, String> params = new LinkedHashMap<>(section.params());
+        profiles.get()
+                .map(UserProfile::city)
+                .filter(c -> c != null && !c.isBlank())
+                .ifPresent(c -> params.put("city", c));
+        return new SectionConfig(section.id(), section.title(), section.enabled(), params);
     }
 
     /** Города/штаты: «погода по москве» → запасной парсер города, если LLM не дал параметр city. */
