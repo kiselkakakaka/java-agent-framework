@@ -192,8 +192,14 @@ public class AgentOrchestrator {
         String skillType = skill instanceof PromptSkill ? "prompt" : "code";
         log.info("Запрос уходит навыку '{}' ({})", skill.name(), skillType);
         SkillResult result = skill.execute(new SkillContext(sessionId, userMessage, arguments, history));
+        // мета навыка (вложения, промпт, флаги) объединяется с аргументами:
+        // ключ "attachments" Meta превращает в список файлов для чата
+        Map<String, Object> meta = new java.util.LinkedHashMap<>(arguments);
+        if (result.meta() != null) {
+            meta.putAll(result.meta());
+        }
         return new AgentAnswer(result.text(), AgentAnswer.Meta.skill(
-                skill.name(), skillType, confidence, arguments,
+                skill.name(), skillType, confidence, meta,
                 suggestions.suggest(userMessage, result.text()), elapsed(start)));
     }
 

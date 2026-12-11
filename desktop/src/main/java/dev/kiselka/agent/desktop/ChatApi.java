@@ -1,5 +1,6 @@
 package dev.kiselka.agent.desktop;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -11,6 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * HTTP-клиент чата: разговор с REST API бэкенда агента.
@@ -54,8 +57,9 @@ public class ChatApi {
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/chat"))
-                // локальная модель на слабом ПК отвечает неспешно — даём 6 минут
-                .timeout(Duration.ofMinutes(6))
+                // генерация изображений в первый запуск качает ~7 ГБ весов:
+                // даём полчаса, чтобы не оборвать длинную операцию
+                .timeout(Duration.ofMinutes(30))
                 .header("Content-Type", "application/json; charset=utf-8")
                 .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
                 .build();
@@ -72,11 +76,48 @@ public class ChatApi {
         if (chips.isArray()) {
             chips.forEach(chip -> suggestions.add(chip.asText()));
         }
+        List<Map<String, Object>> attachments = new ArrayList<>();
+        JsonNode files = meta.path("attachments");
+        if (files.isArray()) {
+            files.forEach(file -> attachments.add(
+                    mapper.convertValue(file, new TypeReference<Map<String, Object>>() {
+                    })));
+        }
         return new Reply(
                 root.path("answer").asText(""),
                 suggestions,
                 meta.path("skill").asText("assistant"),
-                meta.path("durationMs").asLong(0));
+                meta.path("durationMs").asLong(0),
+                attachments);
+    }
+
+    /**
+     * Живой прогресс генерации изображений: SSE-поток GET /api/imagegen/stream.
+     * Блокирующий метод — вызывай из отдельного потока; каждое событие
+     * (этап, шаги, ETA, превью-картинка) отдаётся в onEvent.
+     */
+    public void streamProgress(String sessionId, Consumer<Map<String, Object>> onEvent) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/imagegen/stream?sessionId=" + sessionId))
+                .header("Accept", "text/event-stream")
+                .GET()
+                .build();
+        HttpResponse<java.util.stream.Stream<String>> response =
+                http.send(request, HttpResponse.BodyHandlers.ofLines());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException("Бэкенд вернул HTTP " + response.statusCode());
+        }
+        try (java.util.stream.Stream<String> lines = response.body()) {
+            for (String line : (Iterable<String>) lines::iterator) {
+                if (line.startsWith("data:") && line.length() > 5) {
+                    String json = line.substring(5).strip();
+                    if (!json.isEmpty()) {
+                        onEvent.accept(mapper.readValue(json, new TypeReference<Map<String, Object>>() {
+                        }));
+                    }
+                }
+            }
+        }
     }
 
     /** Список навыков агента: GET /api/skills — для кнопки «Навыки» и окна «что ты умеешь». */
@@ -113,6 +154,7 @@ public class ChatApi {
     public record SkillInfo(String name, String description, String type, List<String> parameters) {
     }
 
-    public record Reply(String answer, List<String> suggestions, String skill, long durationMs) {
+    public record Reply(String answer, List<String> suggestions, String skill, long durationMs,
+                        List<Map<String, Object>> attachments) {
     }
 }

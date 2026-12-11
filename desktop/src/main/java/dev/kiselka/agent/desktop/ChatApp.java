@@ -2,6 +2,7 @@ package dev.kiselka.agent.desktop;
 
 import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.themes.FlatMacDarkLaf;
+import javax.imageio.ImageIO;
 import javax.swing.AbstractAction;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -28,14 +29,18 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.event.ActionEvent;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 
@@ -60,13 +65,29 @@ public class ChatApp {
     private static final Color OK = new Color(0x3BA55D);
     private static final Color ERROR = new Color(0xED4245);
 
-    /** Сообщение в истории: role = user | agent | error. */
-    private record Msg(String role, String text, String meta) {
+    /** Сообщение в истории: role = user | agent | error; imagePath — вложение-картинка. */
+    private record Msg(String role, String text, String meta, String imagePath) {
+
+        Msg(String role, String text, String meta) {
+            this(role, text, meta, null);
+        }
+    }
+
+    /** Живая карточка прогресса генерации: наполняется SSE-событиями бэкенда. */
+    private static final class ProgressCard {
+        String stage = "";
+        String message = "";
+        int percent = 0;
+        long etaSec = -1;
+        String previewFile = null;
+        boolean active = false;
     }
 
     private final List<Msg> history = new ArrayList<>();
     private final ChatApi api;
     private final String sessionId;
+    private final ProgressCard progressCard = new ProgressCard();
+    private Thread progressThread;
 
     private JFrame frame;
     private JTextPane chatPane;
@@ -231,6 +252,9 @@ public class ChatApp {
         for (Msg msg : history) {
             appendBubble(html, msg);
         }
+        if (progressCard.active) {
+            appendProgressCard(html);
+        }
         html.append("</body></html>");
         chatPane.setText(html.toString());
         chatPane.setCaretPosition(chatPane.getDocument().getLength());
@@ -242,6 +266,9 @@ public class ChatApp {
         String bg = user ? "#4E8CFF" : error ? "#5C2B2E" : "#2B2D31";
         String fg = user || error ? "#FFFFFF" : "#E9EAEB";
         String align = user ? "right" : "left";
+        String image = msg.imagePath == null ? "" :
+                "<table width='100%' cellpadding='0' cellspacing='0'><tr><td height='6'></td></tr>"
+                        + "<tr><td><img src='" + fileUrl(msg.imagePath) + "' width='340'></td></tr></table>";
         String meta = msg.meta == null || msg.meta.isBlank() ? "" :
                 "<table width='100%' cellpadding='0' cellspacing='0'>"
                         + "<tr><td height='3'></td></tr>"
@@ -256,10 +283,48 @@ public class ChatApp {
                 .append("' cellpadding='10' cellspacing='0'><tr><td>")
                 .append("<font color='").append(fg).append("'>").append(escape(msg.text))
                 .append("</font>")
+                .append(image)
                 .append("</td></tr></table></td></tr>")
                 .append("<tr><td height='8'></td></tr>")
                 .append("</table>")
                 .append(meta);
+    }
+
+    /**
+     * Живая карточка генерации: этап, полоса прогресса, ETA и превью картинки —
+     * обновляется событиями SSE-потока /api/imagegen/stream.
+     */
+    private void appendProgressCard(StringBuilder html) {
+        String eta = progressCard.etaSec >= 0 && "generating".equals(progressCard.stage)
+                ? " · осталось ~" + progressCard.etaSec + " с"
+                : progressCard.etaSec >= 0 && "download".equals(progressCard.stage)
+                ? " · осталось ~" + Math.max(1, progressCard.etaSec / 60) + " мин"
+                : "";
+        int percent = Math.max(1, Math.min(100, progressCard.percent));
+        html.append("<table width='100%' cellpadding='0' cellspacing='0'>")
+                .append("<tr><td align='left'>")
+                .append("<table width='80%' bgcolor='#24303C' cellpadding='10' cellspacing='0'><tr><td>")
+                .append("<font color='#E9EAEB'><b>🎨 Генерация изображения</b></font><br>")
+                .append("<font color='#9AA0A8' size='-1'>").append(escape(progressCard.message))
+                .append(eta).append("</font>")
+                .append("<table width='100%' cellpadding='1' cellspacing='0'><tr>")
+                .append("<td width='").append(percent).append("%' bgcolor='#4E8CFF'><font size='-2'>&nbsp;</font></td>")
+                .append("<td width='").append(100 - percent).append("%' bgcolor='#3A3D42'><font size='-2'>&nbsp;</font></td>")
+                .append("</tr></table>")
+                .append("<font color='#9AA0A8' size='-2'>").append(percent).append("%</font>");
+        if (progressCard.previewFile != null) {
+            html.append("<table width='100%' cellpadding='0' cellspacing='0'><tr><td height='8'></td></tr>")
+                    .append("<tr><td><img src='").append(fileUrl(progressCard.previewFile))
+                    .append("' width='320'></td></tr></table>");
+        }
+        html.append("</td></tr></table></td></tr>")
+                .append("<tr><td height='8'></td></tr></table>");
+    }
+
+    /** file://-URL для <img> внутри JTextPane (HTMLEditorKit читает файлы с диска). */
+    private static String fileUrl(String path) {
+        Path normalized = Path.of(path).toAbsolutePath().normalize();
+        return normalized.toUri().toString();
     }
 
     private static String escape(String text) {
@@ -366,6 +431,7 @@ public class ChatApp {
         history.add(new Msg("user", text, null));
         renderChat();
         input.setText("");
+        startProgressStream();
 
         new SwingWorker<ChatApi.Reply, Void>() {
             @Override
@@ -375,13 +441,14 @@ public class ChatApp {
 
             @Override
             protected void done() {
+                stopProgressStream();
                 try {
                     ChatApi.Reply reply = get();
                     String meta = "навык: " + reply.skill()
                             + (reply.durationMs() > 0
                             ? " · " + String.format("%.1f", reply.durationMs() / 1000.0) + " с"
                             : "");
-                    history.add(new Msg("agent", reply.answer(), meta));
+                    history.add(new Msg("agent", reply.answer(), meta, attachmentImage(reply.attachments())));
                     renderChat();
                     showChips(reply.suggestions());
                 } catch (Exception e) {
@@ -395,6 +462,94 @@ public class ChatApp {
                 }
             }
         }.execute();
+    }
+
+    // ── Живой прогресс генерации изображений ─────────────────────────────────
+
+    /**
+     * SSE-подписка на /api/imagegen/stream: пока POST /api/chat выполняет навык,
+     * бэкенд стримит события — карточка прогресса и превью картинки обновляются
+     * в реальном времени. Событий нет — карточка не появляется.
+     */
+    private void startProgressStream() {
+        progressCard.active = false;
+        progressCard.previewFile = null;
+        progressThread = Thread.ofVirtual().name("imagegen-progress").unstarted(() -> {
+            try {
+                api.streamProgress(sessionId, event -> SwingUtilities.invokeLater(() -> onProgressEvent(event)));
+            } catch (Exception e) {
+                // поток закрылся при завершении запроса — это штатно
+            }
+        });
+        progressThread.start();
+    }
+
+    private void stopProgressStream() {
+        if (progressThread != null) {
+            progressThread.interrupt();
+            progressThread = null;
+        }
+        progressCard.active = false;
+    }
+
+    private void onProgressEvent(Map<String, Object> event) {
+        String type = String.valueOf(event.getOrDefault("type", "progress"));
+        if ("preview".equals(type)) {
+            Object dataUrl = event.get("dataUrl");
+            if (dataUrl instanceof String url && url.startsWith("data:image")) {
+                progressCard.previewFile = savePreview(url);
+            }
+        }
+        progressCard.active = true;
+        Object stage = event.get("stage");
+        if (stage != null) {
+            progressCard.stage = String.valueOf(stage);
+        }
+        Object message = event.get("message");
+        if (message != null) {
+            progressCard.message = String.valueOf(message);
+        }
+        if (event.get("percent") instanceof Number percent) {
+            progressCard.percent = percent.intValue();
+        }
+        if (event.get("etaSec") instanceof Number eta) {
+            progressCard.etaSec = eta.longValue();
+        }
+        renderChat();
+    }
+
+    /** data-URL превью → файл рядом с настройками чата (для <img> в карточке). */
+    private static String savePreview(String dataUrl) {
+        try {
+            String base64 = dataUrl.substring(dataUrl.indexOf(",") + 1);
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode(base64)));
+            if (image == null) {
+                return null;
+            }
+            Path file = Path.of(System.getProperty("user.home"), ".kiselka-agent", "preview-latest.jpg");
+            Files.createDirectories(file.getParent());
+            ImageIO.write(image, "jpg", file.toFile());
+            return file.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Первая картинка из вложений ответа: превью или сам файл. */
+    private static String attachmentImage(List<Map<String, Object>> attachments) {
+        if (attachments == null) {
+            return null;
+        }
+        for (Map<String, Object> attachment : attachments) {
+            for (String key : List.of("preview", "path")) {
+                Object value = attachment.get(key);
+                if (value instanceof String path && path.toLowerCase(Locale.ROOT)
+                        .matches(".*\\.(png|jpe?g|gif)$")) {
+                    return path;
+                }
+            }
+        }
+        return null;
     }
 
     /** Имя скрипта запуска бэкенда под текущую ОС — для подсказок при ошибках. */

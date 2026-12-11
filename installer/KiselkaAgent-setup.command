@@ -9,6 +9,10 @@
 #  и чат-приложение из GitHub Releases, создаёт приложение
 #  «Kiselka Agent.app» и запускает всё. Дальше интернет нужен
 #  только газете (сбор новостей/погоды/курсов). Без sudo и без пароля.
+#
+#  Навык «генерация изображений» (картинки/SVG/PDF): модель Z-Image
+#  Turbo НЕ качается при установке — движок и веса (~6.7 ГБ) докачаются
+#  один раз сами, при первом «нарисуй…» в чате.
 # ============================================================
 
 set -u
@@ -159,7 +163,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleName</key><string>Kiselka Agent</string>
     <key>CFBundleDisplayName</key><string>Kiselka Agent</string>
     <key>CFBundleIdentifier</key><string>dev.kiselka.agent.chat</string>
-    <key>CFBundleVersion</key><string>0.2.1</string>
+    <key>CFBundleVersion</key><string>0.3.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleExecutable</key><string>launch</string>
     <key>NSHighResolutionCapable</key><true/>

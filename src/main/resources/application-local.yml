@@ -59,3 +59,21 @@ agent:
     # Отключить: AGENT_NEWSPAPER_ENABLED=false
     enabled: ${AGENT_NEWSPAPER_ENABLED:true}
     print-mode: "auto"
+
+  imagegen:
+    # Навык «генерация изображений»: картинка (Z-Image Turbo на GPU через Metal),
+    # SVG-вектор и PDF. Модель НЕ скачивается при старте приложения: движок и
+    # веса (~6.7 ГБ) докачиваются один раз при первом запуске навыка.
+    enabled: ${AGENT_IMAGEGEN_ENABLED:true}
+    # Готовые файлы складываются сюда (имя папки — на английском, чтобы не
+    # зависеть от локали файловой системы):
+    output-dir: ${AGENT_IMAGEGEN_OUTPUT_DIR:~/Pictures/KiselkaAgent}
+    # Движок sd-cli и веса хранятся в папке данных агента:
+    models-dir: ${AGENT_IMAGEGEN_MODELS_DIR:}
+    # Тестовый режим без весов (CI/отладка): рисуется заглушка.
+    # На реальной машине должен быть false (значение по умолчанию).
+    mock: ${AGENT_IMAGEGEN_MOCK:false}
+    # Оценка времени одного шага диффузии на 1024x1024 до первых реальных замеров
+    # (после запуска замер сохраняется в models/imagegen-timings.properties):
+    default-seconds-per-step: 15
+    generation-timeout-minutes: 45

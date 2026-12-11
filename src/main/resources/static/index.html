@@ -65,6 +65,15 @@
   .meta { align-self: flex-start; font-size: .7rem; color: var(--muted); padding: 0 4px; }
   .meta b { color: var(--accent); font-weight: 600; }
   .typing { align-self: flex-start; color: var(--muted); font-size: .85rem; padding: 6px 10px; }
+  .msg.progress { max-width: 92%; border-color: var(--accent); }
+  .msg.progress .prog-msg { color: var(--muted); font-size: .85rem; }
+  .progress { margin-top: 8px; height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; }
+  .progress-fill { height: 100%; background: var(--accent); transition: width .4s ease; }
+  .msg.progress img, .attachments img {
+    display: block; margin-top: 8px; max-width: 100%; height: auto;
+    border-radius: 8px; border: 1px solid var(--border);
+  }
+  .attachments { max-width: 92%; align-self: flex-start; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 10px; }
   .chips.inline { padding: 0 4px; }
   .chips button {
@@ -195,6 +204,7 @@
     const typing = document.createElement('div');
     typing.className = 'typing'; typing.textContent = 'агент думает…';
     messages.appendChild(typing); messages.scrollTop = messages.scrollHeight;
+    progressEl = typing;
     try {
       const resp = await fetch('/api/chat', {
         method: 'POST',
@@ -203,20 +213,70 @@
       });
       const data = await resp.json();
       typing.remove();
+      progressEl = null;
       if (!resp.ok) {
         bubble('agent error', data.error || 'Неизвестная ошибка');
       } else {
         const cls = data.meta && data.meta.clarified ? 'agent clarify' : 'agent';
-        bubble(cls, data.answer);
+        const el = bubble(cls, data.answer);
+        attachmentsRow(data.meta && data.meta.attachments);
         metaLine(data.meta);
         chipsRow(data.meta && data.meta.suggestions);
       }
     } catch (e) {
       typing.remove();
+      progressEl = null;
       bubble('agent error', 'Агент недоступен: ' + e.message);
     } finally {
       send.disabled = false;
       input.focus();
+    }
+  }
+
+  // ── Живой прогресс генерации изображений (SSE) ──────────────────────────
+  // Пока POST /api/chat выполняет навык, бэкенд стримит события: этап, шаги
+  // диффузии, ETA и промежуточные превью — картинка «проявляется» в чате.
+  let progressEl = null;
+  const source = new EventSource('/api/imagegen/stream?sessionId=' + encodeURIComponent(sessionId));
+  source.addEventListener('progress', e => {
+    let ev;
+    try { ev = JSON.parse(e.data); } catch { return; }
+    if (!progressEl) return;
+    const isPreview = ev.type === 'preview';
+    const eta = ev.etaSec >= 0 && (ev.stage === 'generating' || ev.stage === 'download')
+      ? ` · осталось ~${ev.stage === 'download' ? Math.max(1, Math.round(ev.etaSec / 60)) + ' мин' : ev.etaSec + ' с'}`
+      : '';
+    progressEl.className = 'msg agent progress';
+    progressEl.innerHTML =
+      `<b>🎨 Генерация изображения</b><br>
+       <span class="prog-msg">${escapeHtml(ev.message || '')}${eta}</span>
+       <div class="progress"><div class="progress-fill" style="width:${Math.max(1, Math.min(100, ev.percent || 0))}%"></div></div>
+       ${isPreview && ev.dataUrl ? `<img src="${ev.dataUrl}" alt="превью">` : ''}`;
+    messages.scrollTop = messages.scrollHeight;
+  });
+
+  function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  /** Вложения ответа: картинка из /files/imagegen/<имя файла на диске>. */
+  function attachmentsRow(attachments) {
+    if (!attachments || !attachments.length) return;
+    const row = document.createElement('div');
+    row.className = 'attachments';
+    attachments.forEach(a => {
+      const file = String(a.preview || a.path || '').split(/[\\/]/).pop();
+      if (!file) return;
+      const img = document.createElement('img');
+      img.src = '/files/imagegen/' + encodeURIComponent(file);
+      img.alt = 'сгенерированное изображение';
+      row.appendChild(img);
+    });
+    if (row.children.length) {
+      messages.appendChild(row);
+      messages.scrollTop = messages.scrollHeight;
     }
   }
 
