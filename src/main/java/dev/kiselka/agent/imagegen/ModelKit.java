@@ -30,8 +30,11 @@ public record ModelKit(
 
     private static final String LLM_URL = "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
     private static final long LLM_BYTES = 2_500_000_000L;
-    private static final String VAE_URL = "https://huggingface.co/black-forest-labs/FLUX.1-schnell/resolve/main/ae.safetensors";
-    private static final long VAE_BYTES = 340_000_000L;
+    // Оригинальный black-forest-labs/FLUX.1-schnell стал gated (анонимные
+    // запросы получают HTTP 401), поэтому VAE берём из незакрытой перепаковки
+    // Comfy-Org — это тот же ae.safetensors (~335 МБ).
+    private static final String VAE_URL = "https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors";
+    private static final long VAE_BYTES = 335_304_388L;
 
     private static final String DIFFUSION_BASE =
             "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/main/";
