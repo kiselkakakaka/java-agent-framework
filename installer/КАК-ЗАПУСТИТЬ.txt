@@ -1,0 +1,40 @@
+КАК ЗАПУСТИТЬ УСТАНОВЩИК (macOS)
+=================================
+
+Папка распаковки: KiselkaAgent-installers
+
+ВАРИАНТ 1 — самый простой (права не нужны):
+1. Открой Терминал: Finder → Программы → Утилиты → Терминал
+2. Вставь команду и нажми Enter (подставь свой путь к папке):
+
+   bash ~/Downloads/KiselkaAgent-installers/KiselkaAgent-setup.command
+
+   Запуск через `bash` работает даже если у файла нет прав на запуск.
+   Установщик спросит нечего и пароля не потребует — просто жди,
+   он сам поставит Java 21, Ollama и агента.
+
+ВАРИАНТ 2 — двойной клик:
+1. Выбери KiselkaAgent-setup.command в Finder
+2. Если macOS предупреждает о безопасности (файл «из интернета»):
+   правый клик → «Открыть» → «Открыть» в диалоге.
+3. Если пишет «нет прав доступа» — в Терминале один раз:
+
+   chmod +x ~/Downloads/KiselkaAgent-installers/KiselkaAgent-setup.command
+
+   После этого двойной клик работает.
+
+ЕСЛИ TERMINAL ГОВОРИТ «cannot be opened because the developer cannot be verified»
+(маски Gatekeeper, появляется на новых macOS):
+   Системные настройки → Конфиденциальность и безопасность → внизу кнопка
+   «Открыть всё равно» — или команда:
+
+   xattr -d com.apple.quarantine ~/Downloads/KiselkaAgent-installers/KiselkaAgent-setup.command
+
+ЧТО ДАЛЬШЕ
+----------
+Установщик создаст приложение «Kiselka Agent» (чат) и запустит бэкенд.
+Навык «генерация изображений»: модель (~6.7 ГБ) НЕ качается при установке —
+она скачается один раз при первом «нарисуй…» в чате.
+
+Windows: KiselkaAgent-setup.bat (двойной клик).
+Linux:   chmod +x KiselkaAgent-setup.sh && ./KiselkaAgent-setup.sh
