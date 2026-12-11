@@ -38,6 +38,10 @@ public class DataSourceConfig {
         }
         ds.setMaximumPoolSize(8);
         ds.setPoolName("kiselka-agent");
+        // Мёртвая встроенная БД не должна подвешивать ход на дефолтные 30 с:
+        // короткий таймаут — и оркестратор сразу отдаёт дружелюбный ответ
+        ds.setConnectionTimeout(5_000);
+        ds.setValidationTimeout(3_000);
         return ds;
     }
 }

@@ -1,6 +1,7 @@
 package dev.kiselka.agent.agent;
 
 import dev.kiselka.agent.clarify.ClarificationStore;
+import dev.kiselka.agent.db.DbHealth;
 import dev.kiselka.agent.clarify.PendingClarification;
 import dev.kiselka.agent.llm.ChatMessage;
 import dev.kiselka.agent.llm.LlmClient;
@@ -86,12 +87,15 @@ public class AgentOrchestrator {
 
     public AgentAnswer handle(String sessionId, String userMessage) {
         long start = System.currentTimeMillis();
-        memory.append(sessionId, ChatMessage.user(userMessage));
-        List<ChatMessage> history = memory.history(sessionId);
+        List<ChatMessage> history = rememberUserMessage(sessionId, userMessage);
 
         AgentAnswer answer;
         try {
-            Optional<PendingClarification> pending = clarifyStore.get(sessionId);
+            // предохранитель: при мёртвой БД не ждём таймаутов — уточнения
+            // просто не восстанавливаются, ход идёт как новый
+            Optional<PendingClarification> pending = DbHealth.isDown()
+                    ? Optional.empty()
+                    : clarifyStore.get(sessionId);
             answer = pending
                     .map(p -> resumePending(p, sessionId, userMessage, history, start))
                     .orElseGet(() -> routeNew(sessionId, userMessage, history, start));
@@ -99,11 +103,60 @@ public class AgentOrchestrator {
             log.warn("LLM недоступна: {}", e.getMessage());
             answer = new AgentAnswer("LLM сейчас недоступна: " + e.getMessage(),
                     AgentAnswer.Meta.error(elapsed(start)));
+        } catch (Exception e) {
+            // любой другой сбой (упавшая встроенная БД, диск...) — это ответ в чат
+            // с HTTP 200, а не 500: чат-приложение должно показать причину
+            log.error("Ход не удался", e);
+            answer = new AgentAnswer(friendlyFailure(e), AgentAnswer.Meta.error(elapsed(start)));
         }
 
-        memory.append(sessionId, ChatMessage.assistant(answer.answer()));
+        rememberAnswer(sessionId, answer);
         trace.record(sessionId, userMessage, answer);
         return answer;
+    }
+
+    /** Сообщение пользователя в историю; БД недоступна — ход живёт только в памяти процесса. */
+    private List<ChatMessage> rememberUserMessage(String sessionId, String userMessage) {
+        if (DbHealth.isDown()) {
+            return List.of(ChatMessage.user(userMessage));
+        }
+        try {
+            memory.append(sessionId, ChatMessage.user(userMessage));
+            List<ChatMessage> history = memory.history(sessionId);
+            DbHealth.markUp();
+            return history;
+        } catch (Exception e) {
+            DbHealth.markDown();
+            log.warn("База недоступна, история хода не сохраняется: {}", e.getMessage());
+            return List.of(ChatMessage.user(userMessage));
+        }
+    }
+
+    /** Ответ агента в историю; БД недоступна — просто пропускаем сохранение. */
+    private void rememberAnswer(String sessionId, AgentAnswer answer) {
+        if (DbHealth.isDown()) {
+            return;
+        }
+        try {
+            memory.append(sessionId, ChatMessage.assistant(answer.answer()));
+            DbHealth.markUp();
+        } catch (Exception e) {
+            DbHealth.markDown();
+            log.warn("Ответ в базу не записан: {}", e.getMessage());
+        }
+    }
+
+    /** Понятный текст вместо стек-трейса: БД и LLM — самые вероятные причины. */
+    private String friendlyFailure(Exception e) {
+        String message = String.valueOf(e.getMessage());
+        if (message.contains("JDBC") || message.contains("Connection")
+                || message.contains("поднялся") || message.contains("postgres")) {
+            return "Локальная база агента не отвечает — ходы не сохраняются, но я всё ещё здесь. "
+                    + "Перезапусти агента: закрой чат и запусти start-agent.sh из папки KiselkaAgent — "
+                    + "встроенная база поднимется вместе с бэкендом, диалог продолжится.";
+        }
+        return "Ход не удался из-за внутренней ошибки: " + message
+                + ". Попробуй ещё раз — если повторится, перезапусти агента (start-agent.sh).";
     }
 
     private AgentAnswer routeNew(String sessionId, String userMessage,
@@ -133,7 +186,7 @@ public class AgentOrchestrator {
     private AgentAnswer resumePending(PendingClarification pending, String sessionId, String userMessage,
                                       List<ChatMessage> history, long start) {
         if (isCancelRequest(userMessage)) {
-            clarifyStore.clear(sessionId);
+            clarifyClear(sessionId);
             log.info("Пользователь отменил уточнение по '{}'", pending.skillName());
             String answer = "Хорошо, отменил сбор данных по «" + pending.skillName()
                     + "». Спрашивай что-нибудь другое.";
@@ -144,7 +197,7 @@ public class AgentOrchestrator {
         Skill skill = registry.byName(pending.skillName()).orElse(null);
         if (skill == null) {
             log.warn("Навык '{}' пропал из реестра во время уточнения — отдаю запрос ассистенту", pending.skillName());
-            clarifyStore.clear(sessionId);
+            clarifyClear(sessionId);
             String answer = directAnswer(history);
             return new AgentAnswer(answer, AgentAnswer.Meta.assistant(
                     null, suggestions.suggest(userMessage, answer), elapsed(start)));
@@ -152,7 +205,7 @@ public class AgentOrchestrator {
 
         ParseResult result = parser.parseArguments(skill, userMessage, pending.collected());
         if (result.isComplete()) {
-            clarifyStore.clear(sessionId);
+            clarifyClear(sessionId);
             log.info("Уточнение по '{}': все данные собраны за {} попыток", skill.name(), pending.attempts() + 1);
             return executeSkill(skill, sessionId, userMessage, history,
                     result.arguments(), pending.confidence(), start);
@@ -160,7 +213,7 @@ public class AgentOrchestrator {
 
         int nextAttempt = pending.attempts() + 1;
         if (nextAttempt > clarifyProps.maxAttempts()) {
-            clarifyStore.clear(sessionId);
+            clarifyClear(sessionId);
             log.info("Уточнение по '{}': лимит попыток исчерпан, отменяю", skill.name());
             String answer = "Данные так и не собраны (" + String.join(", ", result.missing())
                     + "). Отменяю уточнение по «" + skill.name() + "» — попробуй начать заново.";
@@ -168,7 +221,7 @@ public class AgentOrchestrator {
                     skill.name(), suggestions.suggest(userMessage, answer), elapsed(start)));
         }
 
-        clarifyStore.save(new PendingClarification(sessionId, skill.name(), pending.originalMessage(),
+        clarifySave(new PendingClarification(sessionId, skill.name(), pending.originalMessage(),
                 result.arguments(), nextAttempt, pending.confidence()));
         return clarificationQuestion(skill, result.missing(), nextAttempt, pending.confidence(), start);
     }
@@ -179,7 +232,7 @@ public class AgentOrchestrator {
         ParseResult result = parser.parseArguments(skill, userMessage, collected);
         if (!result.isComplete()) {
             log.info("Навык '{}': не хватает {}, запускаю дозапрос", skill.name(), result.missing());
-            clarifyStore.save(new PendingClarification(sessionId, skill.name(), userMessage,
+            clarifySave(new PendingClarification(sessionId, skill.name(), userMessage,
                     result.arguments(), 1, confidence));
             return clarificationQuestion(skill, result.missing(), 1, confidence, start);
         }
@@ -252,6 +305,35 @@ public class AgentOrchestrator {
     private boolean isCancelRequest(String userMessage) {
         String lower = userMessage.toLowerCase(Locale.ROOT).trim();
         return CANCEL_PHRASES.stream().anyMatch(lower::contains);
+    }
+
+
+    /** save уточнения с предохранителем: БД недоступна — ход идёт без дозапроса. */
+    private void clarifySave(PendingClarification pending) {
+        if (DbHealth.isDown()) {
+            return;
+        }
+        try {
+            clarifyStore.save(pending);
+            DbHealth.markUp();
+        } catch (Exception e) {
+            DbHealth.markDown();
+            log.warn("Уточнение не сохранено в базу: {}", e.getMessage());
+        }
+    }
+
+    /** clear уточнения с предохранителем: молча пропускаем при мёртвой БД. */
+    private void clarifyClear(String sessionId) {
+        if (DbHealth.isDown()) {
+            return;
+        }
+        try {
+            clarifyStore.clear(sessionId);
+            DbHealth.markUp();
+        } catch (Exception e) {
+            DbHealth.markDown();
+            log.warn("Уточнение не отменено в базе: {}", e.getMessage());
+        }
     }
 
     private long elapsed(long start) {

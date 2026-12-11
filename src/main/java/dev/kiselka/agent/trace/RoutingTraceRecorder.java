@@ -2,6 +2,7 @@ package dev.kiselka.agent.trace;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.kiselka.agent.agent.AgentAnswer;
+import dev.kiselka.agent.db.DbHealth;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,6 +33,9 @@ public class RoutingTraceRecorder {
     }
 
     public void record(String sessionId, String userMessage, AgentAnswer answer) {
+        if (DbHealth.isDown()) {
+            return;
+        }
         try {
             AgentAnswer.Meta m = answer.meta();
             jdbc.update(
@@ -55,7 +59,9 @@ public class RoutingTraceRecorder {
                         ps.setBoolean(10, m.cancelled());
                         ps.setLong(11, m.durationMs());
                     });
+            DbHealth.markUp();
         } catch (Exception e) {
+            DbHealth.markDown();
             log.warn("Не записал трейс роутинга: {}", e.getMessage());
         }
     }

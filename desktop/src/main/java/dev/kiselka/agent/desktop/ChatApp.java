@@ -453,8 +453,13 @@ public class ChatApp {
                     showChips(reply.suggestions());
                 } catch (Exception e) {
                     String cause = e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
+                    // подсказка про запуск бэкенда — только когда он не отвечает:
+                    // если бэкенд ответил ошибкой, причина уже в тексте cause
+                    String hint = api.ping()
+                            ? "Бэкенд запущен — причина ошибки выше."
+                            : "Бэкенд не отвечает — запусти " + startScriptName() + " из папки KiselkaAgent.";
                     history.add(new Msg("error", "Не удалось получить ответ: " + cause
-                            + "\nПроверь, запущен ли бэкенд (" + startScriptName() + ").", null));
+                            + "\n" + hint, null));
                     renderChat();
                     showChips(List.of());
                 } finally {

@@ -66,7 +66,7 @@ public class ChatApi {
 
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
-            throw new IllegalStateException("Бэкенд вернул HTTP " + response.statusCode());
+            throw new IllegalStateException(describeBackendError(response));
         }
 
         JsonNode root = mapper.readTree(response.body());
@@ -105,7 +105,11 @@ public class ChatApi {
         HttpResponse<java.util.stream.Stream<String>> response =
                 http.send(request, HttpResponse.BodyHandlers.ofLines());
         if (response.statusCode() != 200) {
-            throw new IllegalStateException("Бэкенд вернул HTTP " + response.statusCode());
+            StringBuilder body = new StringBuilder();
+            try (java.util.stream.Stream<String> lines = response.body()) {
+                lines.forEach(line -> body.append(line).append('\n'));
+            }
+            throw new IllegalStateException(describeBackendError(response.statusCode(), body.toString()));
         }
         try (java.util.stream.Stream<String> lines = response.body()) {
             for (String line : (Iterable<String>) lines::iterator) {
@@ -129,7 +133,7 @@ public class ChatApi {
                 .build();
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
-            throw new IllegalStateException("Бэкенд вернул HTTP " + response.statusCode());
+            throw new IllegalStateException(describeBackendError(response));
         }
         List<SkillInfo> result = new ArrayList<>();
         for (JsonNode node : mapper.readTree(response.body())) {
@@ -152,6 +156,25 @@ public class ChatApi {
 
     /** Описание одного навыка из реестра бэкенда. */
     public record SkillInfo(String name, String description, String type, List<String> parameters) {
+    }
+
+    private String describeBackendError(HttpResponse<String> response) {
+        return describeBackendError(response.statusCode(), response.body());
+    }
+
+    /** Текст ошибки бэкенда для пользователя: тело содержит JSON {"error": "..."} с причиной. */
+    private String describeBackendError(int statusCode, String body) {
+        String reason = "";
+        try {
+            JsonNode error = mapper.readTree(body).path("error");
+            String text = error.asText("");
+            if (!text.isBlank()) {
+                reason = ": " + text;
+            }
+        } catch (Exception ignored) {
+            // тело не JSON — покажем просто код
+        }
+        return "Бэкенд вернул HTTP " + statusCode + reason;
     }
 
     public record Reply(String answer, List<String> suggestions, String skill, long durationMs,
