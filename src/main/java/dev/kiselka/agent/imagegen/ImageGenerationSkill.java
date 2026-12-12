@@ -15,6 +15,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -145,6 +146,9 @@ public class ImageGenerationSkill implements Skill {
 
         ModelKit kit = ModelKit.byQuality(context.arg("quality"));
         int[] size = parseSize(context.arg("size"), kit.width(), kit.height());
+        boolean explicitSize = context.arg("size") != null
+                && context.arg("size").toLowerCase(Locale.ROOT)
+                        .matches("\\d{2,5}\\s*[x×]\\s*\\d{2,5}.*");
         Long seed = parseSeed(context.arg("seed"));
 
         boolean freshDownload = !props.mock() && !Files.isRegularFile(
@@ -161,8 +165,8 @@ public class ImageGenerationSkill implements Skill {
 
         Path workDir = props.resolveModelsDir().resolve("work-" + UUID.randomUUID());
         long started = System.currentTimeMillis();
-        Path image;
-        double measuredPerStep;
+        Path image = null;
+        double measuredPerStep = 0;
         if (props.mock()) {
             var result = mockEngine.generate(prompt, size[0], size[1], workDir, progress::accept);
             image = result.image();
@@ -170,12 +174,47 @@ public class ImageGenerationSkill implements Skill {
         } else {
             Path cli = installer.ensureEngine(progress::accept);
             Path modelDir = installer.ensureModelFiles(kit, progress::accept);
-            var result = engine.generate(cli, kit, modelDir, prompt, size[0], size[1], seed,
-                    workDir, props.generationTimeoutMinutes(), progress::accept);
-            image = result.image();
-            measuredPerStep = result.measuredSecondsPerStep();
-            if (measuredPerStep > 0) {
-                storeSecondsPerStep(kit, size, measuredPerStep);
+            // Лестница разрешения: Z-Image в sd.cpp умирает на крупных картинках
+            // (leejet/stable-diffusion.cpp#2304 — чем больше размер, тем раньше падает
+            // граф), поэтому при compute-сбое спускаемся 1024 → 768 → 576. Проверенный
+            // рабочий размер запоминаем и следующий запуск начинаем сразу с него.
+            int stored = explicitSize ? 0 : storedMaxSide(kit);
+            IOException lastFailure = null;
+            for (int attemptSide : resolutionLadder(Math.max(size[0], size[1]), stored)) {
+                int[] attempt = fitSize(size, attemptSide);
+                if (attempt[0] != size[0] || attempt[1] != size[1]) {
+                    progress.accept(EngineInstaller.event("stage", Map.of(
+                            "stage", "plan",
+                            "message", size[0] + "×" + size[1] + " не потянула память этой машины"
+                                    + " — пробую " + attempt[0] + "×" + attempt[1]
+                                    + " (картинка будет чуть меньше)")));
+                }
+                try {
+                    var result = engine.generate(cli, kit, modelDir, prompt, attempt[0], attempt[1], seed,
+                            workDir, props.generationTimeoutMinutes(), progress::accept);
+                    image = result.image();
+                    measuredPerStep = result.measuredSecondsPerStep();
+                    size = attempt;
+                    storeMaxSide(kit, Math.max(attempt[0], attempt[1]));
+                    if (measuredPerStep > 0) {
+                        storeSecondsPerStep(kit, size, measuredPerStep);
+                    }
+                    lastFailure = null;
+                    break;
+                } catch (IOException e) {
+                    if (!isCapacityFailure(e.getMessage())) {
+                        throw e;
+                    }
+                    lastFailure = e;
+                    log.warn("Граф не собрался на {}×{} ({}), спускаюсь по лестнице разрешения",
+                            attempt[0], attempt[1], e.getMessage());
+                }
+            }
+            if (lastFailure != null) {
+                throw lastFailure;
+            }
+            if (image == null) {
+                throw new IOException("Не удалось подобрать рабочий размер картинки");
             }
         }
 
@@ -267,6 +306,64 @@ public class ImageGenerationSkill implements Skill {
             return Long.parseLong(raw.strip());
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    // ── Лестница разрешения ─────────────────────────────────────────────────
+    // Z-Image в sd.cpp падает на крупных картинках даже с запасом памяти
+    // (issue leejet/stable-diffusion.cpp#2304: «чем больше размер, тем раньше
+    // умирает граф»). Лечится только спуском по размеру.
+
+    /**
+     * Кандидаты длинной стороны: запрошенный размер, затем 768 и 576. Если на
+     * этой машине уже есть проверенный рабочий размер меньше запрошенного —
+     * начинаем с него, не тратя минуты на заведомо падающие попытки.
+     */
+    static int[] resolutionLadder(int requestedSide, int storedMaxSide) {
+        LinkedHashSet<Integer> sides = new LinkedHashSet<>();
+        int start = storedMaxSide > 0 && storedMaxSide < requestedSide ? storedMaxSide : requestedSide;
+        sides.add(start);
+        for (int s : new int[]{768, 576}) {
+            if (s < start) {
+                sides.add(s);
+            }
+        }
+        return sides.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /** Пропорционально ужимает размер до длинной стороны side, выравнивая по 16. */
+    static int[] fitSize(int[] size, int side) {
+        double scale = (double) side / Math.max(size[0], size[1]);
+        int w = (int) Math.max(320, Math.round(size[0] * scale / 16.0) * 16);
+        int h = (int) Math.max(320, Math.round(size[1] * scale / 16.0) * 16);
+        return new int[]{w, h};
+    }
+
+    /** Сбой памяти/графа, при котором имеет смысл попробовать меньший размер. */
+    static boolean isCapacityFailure(String message) {
+        String m = message == null ? "" : message.toLowerCase(Locale.ROOT);
+        return m.contains("compute failed") || m.contains("operation failed")
+                || m.contains("workspace") || m.contains("capacity")
+                || m.contains("failed to allocate") || m.contains("out of memory");
+    }
+
+    private int storedMaxSide(ModelKit kit) {
+        try {
+            return Integer.parseInt(loadTimings().getProperty(kit.id() + "-maxside", "0"));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private void storeMaxSide(ModelKit kit, int side) {
+        try {
+            Properties timings = loadTimings();
+            timings.setProperty(kit.id() + "-maxside", String.valueOf(side));
+            try (var out = Files.newOutputStream(props.resolveModelsDir().resolve(TIMINGS_FILE))) {
+                timings.store(out, "метрики imagegen: тайминги шагов и рабочий размер на этой машине");
+            }
+        } catch (IOException e) {
+            log.debug("Не сохранил рабочий размер: {}", e.getMessage());
         }
     }
 
