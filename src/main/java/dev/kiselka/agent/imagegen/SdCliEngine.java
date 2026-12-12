@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -73,6 +75,10 @@ public class SdCliEngine {
                 "--cfg-scale", String.valueOf(kit.cfgScale()),
                 "--sampling-method", "euler",
                 "--offload-to-cpu",
+                // VAE-декод 1024×1024 без tiling просит ~6.6 ГБ под compute-буфер
+                // (замерено: 1.66 ГБ даже на 512×512) — на 16 ГБ Mac это падение
+                // Metal-аллокации на первом же декоде. Tiling режет буфер в десятки раз.
+                "--vae-tiling",
                 "--preview", "vae",
                 "--preview-path", preview.toString(),
                 "--preview-interval", "1",
@@ -88,12 +94,24 @@ public class SdCliEngine {
         Process process = pb.start();
         StepTracker tracker = new StepTracker(kit.steps(), width, height, progress, preview);
 
+        // stderr sd-cli — единственный источник диагноза при падении: пишем каждую
+        // строку в лог бэкенда и держим «хвост» для сообщения об ошибке (прогресс-бары
+        // при этом отбрасываем — в сообщении нужен смысл, а не полоски).
+        Deque<String> stderrTail = new ArrayDeque<>();
+        Object tailLock = new Object();
         Thread stderrReader = Thread.ofVirtual().name("sd-cli-stderr").unstarted(() -> {
             try (var reader = new java.io.BufferedReader(
                     new java.io.InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     tracker.inspect(line);
+                    log.debug("sd-cli: {}", line);
+                    synchronized (tailLock) {
+                        stderrTail.addLast(line);
+                        if (stderrTail.size() > 40) {
+                            stderrTail.removeFirst();
+                        }
+                    }
                 }
             } catch (IOException ignored) {
                 // процесс завершён — чтение потока на этом закончилось
@@ -120,7 +138,20 @@ public class SdCliEngine {
         stderrReader.join(5000);
         tracker.finalEmit();
         if (code != 0 || !Files.isRegularFile(output)) {
-            throw new IOException("sd-cli завершился с кодом " + code + " — смотри лог бэкенда");
+            String reason;
+            synchronized (tailLock) {
+                java.util.List<String> meaningful = stderrTail.stream()
+                        .map(line -> line.replaceAll("\\[K", "").trim())
+                        .filter(line -> !line.isEmpty() && line.length() < 300)
+                        .filter(line -> !STEP_TIME.matcher(line).find()
+                                && !line.toLowerCase(Locale.ROOT).contains("gb/s"))
+                        .toList();
+                int from = Math.max(0, meaningful.size() - 3);
+                reason = String.join(" | ", meaningful.subList(from, meaningful.size()));
+            }
+            log.warn("sd-cli завершился с кодом {}; последняя содержательная строка: {}", code, reason);
+            throw new IOException("движок sd-cli упал (код " + code + ")"
+                    + (reason.isBlank() ? "" : ": " + reason));
         }
         long wall = System.currentTimeMillis() - started;
         log.info("Генерация заняла {} мс, в среднем {} с/шаг", wall,
