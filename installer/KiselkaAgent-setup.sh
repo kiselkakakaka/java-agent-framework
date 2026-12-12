@@ -31,6 +31,25 @@ fail() { printf '\n\033[1;31m!!!! %s\033[0m\n' "$*"
          printf 'Проверь интернет и запусти установщик ещё раз — уже сделанные шаги пропускаются.\n'
          exit 1; }
 
+# Наш бэкенд на 8080 глушим перед заменой jar-ов: SIGTERM — Spring успевает
+# остановить встроенный PostgreSQL. pkill -f по полному пути нашего jar:
+# чужие процессы не заденем. lsof — если есть в системе.
+stop_running_backend() {
+    pkill -f "$INSTALL_DIR/$JAR_AGENT" 2>/dev/null || true
+    if command -v lsof >/dev/null 2>&1; then
+        local pid
+        for pid in $(lsof -ti tcp:8080 2>/dev/null); do
+            ps -o command= -p "$pid" 2>/dev/null | grep -q "java-agent-framework" && kill "$pid" 2>/dev/null
+        done
+        for _ in $(seq 1 10); do lsof -ti tcp:8080 >/dev/null 2>&1 || break; sleep 1; done
+        for pid in $(lsof -ti tcp:8080 2>/dev/null); do
+            ps -o command= -p "$pid" 2>/dev/null | grep -q "java-agent-framework" && kill -9 "$pid" 2>/dev/null
+        done
+    else
+        sleep 3
+    fi
+}
+
 say "Kiselka Agent — локальная установка (Linux)"
 echo "    Папка установки: $INSTALL_DIR"
 echo "    Модель: $MODEL (~2 ГБ в Q4, скачается один раз)"
@@ -136,6 +155,7 @@ ok "модель готова"
 
 # ── 4. Файлы агента ─────────────────────────────────────────
 say "[4/6] Скачиваю бэкенд и чат-приложение из GitHub Releases"
+stop_running_backend
 curl -fL -o "$INSTALL_DIR/$JAR_AGENT" "$RELEASE/$JAR_AGENT" || fail "не скачался бэкенд"
 curl -fL -o "$INSTALL_DIR/$JAR_CHAT"  "$RELEASE/$JAR_CHAT"  || fail "не скачался чат"
 ok "$(du -h "$INSTALL_DIR/$JAR_AGENT" "$INSTALL_DIR/$JAR_CHAT" | tr '\n' ' ')"
@@ -145,23 +165,47 @@ say "[5/6] Создаю скрипты запуска и ярлык в меню 
 
 cat > "$INSTALL_DIR/start-agent.sh" <<EOF
 #!/bin/bash
+# Запуск (и аккуратный перезапуск) бэкенда агента.
 cd "$INSTALL_DIR" || exit 1
+# 1) наш старый процесс глушим: иначе новый jar молча умрёт на занятом порту
+pkill -f "$INSTALL_DIR/$JAR_AGENT" 2>/dev/null
+if command -v lsof >/dev/null 2>&1; then
+    for PID in \$(lsof -ti tcp:8080 2>/dev/null); do
+        ps -o command= -p "\$PID" 2>/dev/null | grep -q "java-agent-framework" && kill "\$PID" 2>/dev/null
+    done
+    for I in \$(seq 1 10); do lsof -ti tcp:8080 >/dev/null 2>&1 || break; sleep 1; done
+fi
+sleep 1
+# 2) старт
 export AGENT_LLM_MODEL="$MODEL"
 # скорость важнее глубоких размышлений: /no_think — модель отвечает сразу
 export AGENT_LLM_THINK_MODE="off"
 nohup "$JAVA_BIN" -jar "$INSTALL_DIR/$JAR_AGENT" --spring.profiles.active=local --server.port=8080 \\
     > "$INSTALL_DIR/agent.log" 2>&1 &
 echo \$! > "$INSTALL_DIR/agent.pid"
-echo "Бэкенд запущен. Лог: $INSTALL_DIR/agent.log"
+# 3) ждём готовности и честно сообщаем результат (не «запущен», а «жив и отвечает»)
+for I in \$(seq 1 60); do
+    curl -sf "http://localhost:8080/api/health" >/dev/null 2>&1 && \\
+        { echo "Бэкенд запущен и отвечает: http://localhost:8080 (лог: $INSTALL_DIR/agent.log)"; exit 0; }
+    kill -0 "\$(cat "$INSTALL_DIR/agent.pid" 2>/dev/null)" 2>/dev/null || \\
+        { echo "Бэкенд упал при старте — хвост лога:"; tail -n 20 "$INSTALL_DIR/agent.log"; exit 1; }
+    sleep 1
+done
+echo "Бэкенд не ответил за 60 секунд — хвост лога $INSTALL_DIR/agent.log:"
+tail -n 20 "$INSTALL_DIR/agent.log"
+exit 1
 EOF
 
 cat > "$INSTALL_DIR/stop-agent.sh" <<EOF
 #!/bin/bash
-if [ -f "$INSTALL_DIR/agent.pid" ]; then
-    kill "\$(cat "$INSTALL_DIR/agent.pid")" 2>/dev/null && echo "Бэкенд остановлен." || echo "Бэкенд уже не работает."
-else
-    echo "agent.pid не найден — бэкенд не запускался отсюда."
+pkill -f "$INSTALL_DIR/$JAR_AGENT" 2>/dev/null
+if command -v lsof >/dev/null 2>&1; then
+    for PID in \$(lsof -ti tcp:8080 2>/dev/null); do
+        ps -o command= -p "\$PID" 2>/dev/null | grep -q "java-agent-framework" && kill "\$PID" 2>/dev/null
+    done
+    for I in \$(seq 1 10); do lsof -ti tcp:8080 >/dev/null 2>&1 || break; sleep 1; done
 fi
+echo "Бэкенд остановлен (или и не был запущен)."
 EOF
 
 cat > "$INSTALL_DIR/start-chat.sh" <<EOF
@@ -186,16 +230,10 @@ ok "Ярлык: $DESKTOP_FILE (+ start-agent.sh / stop-agent.sh / start-chat.sh)
 
 # ── 6. Запуск ───────────────────────────────────────────────
 say "[6/6] Запускаю агента и чат"
-"$INSTALL_DIR/start-agent.sh"
-backend_ok=0
-for i in $(seq 1 30); do
-    if curl -sf "http://localhost:8080/api/health" >/dev/null 2>&1; then backend_ok=1; break; fi
-    sleep 2
-done
-if [ "$backend_ok" = "1" ]; then
-    ok "Бэкенд работает: http://localhost:8080 (профиль local: файловая H2 + Ollama)"
+if "$INSTALL_DIR/start-agent.sh"; then
+    ok "Бэкенд работает: http://localhost:8080 (профиль local: встроенная PostgreSQL + Ollama)"
 else
-    echo "    ВНИМАНИЕ: бэкенд не ответил за 60 секунд — смотри $INSTALL_DIR/agent.log."
+    echo "    ВНИМАНИЕ: бэкенд не поднялся — вывод выше и $INSTALL_DIR/agent.log покажут причину."
     echo "    Позже можно запустить $INSTALL_DIR/start-agent.sh вручную."
 fi
 if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then

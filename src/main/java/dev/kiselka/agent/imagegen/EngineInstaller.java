@@ -146,7 +146,13 @@ public class EngineInstaller {
             try (InputStream body = response.body()) {
                 body.transferTo(java.io.OutputStream.nullOutputStream());
             }
-            throw new IOException("HTTP " + response.statusCode() + " на " + url);
+            String hint = switch (response.statusCode()) {
+                case 401, 403 -> " — источник закрыт авторизацией (gated-репозиторий), обнови агент: ссылка должна быть заменена на открытую";
+                case 404 -> " — файл по ссылке не найден, обнови агент";
+                case 416 -> "";
+                default -> "";
+            };
+            throw new IOException("HTTP " + response.statusCode() + hint + " на " + url);
         }
         long declared = response.headers().firstValueAsLong("Content-Length").orElse(-1);
         if (counter != null) {
