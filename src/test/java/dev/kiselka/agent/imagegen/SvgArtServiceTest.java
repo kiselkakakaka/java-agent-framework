@@ -1,19 +1,24 @@
 package dev.kiselka.agent.imagegen;
 
+import org.apache.batik.util.ParsedURL;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 
 import dev.kiselka.agent.llm.ChatMessage;
 import dev.kiselka.agent.llm.LlmClient;
 import dev.kiselka.agent.llm.LlmOptions;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -48,13 +53,52 @@ class SvgArtServiceTest {
     }
 
     @Test
-    void validateAcceptsGoodSvgAndRejectsBroken() {
-        assertNull(SvgArtService.validate(GOOD_SVG));
-        assertNotNull(SvgArtService.validate("<svg xmlns='http://www.w3.org/2000/svg'><rect"));
-        assertNotNull(SvgArtService.validate("просто текст без svg"));
-        // doctype-инъекция должна быть отбита (XXE-защита)
-        assertNotNull(SvgArtService.validate(
-                "<!DOCTYPE svg [<!ENTITY xxe SYSTEM 'file:///etc/passwd'>]>" + GOOD_SVG));
+    void validateAcceptsGoodSvgAndRejectsBroken() throws Exception {
+        assertNotNull(SafeSvg.parse(GOOD_SVG));
+        assertThrows(IOException.class, () -> SafeSvg.parse("<svg xmlns='http://www.w3.org/2000/svg'><rect"));
+        assertThrows(IOException.class, () -> SafeSvg.parse("просто текст без svg"));
+        assertThrows(IOException.class, () -> SafeSvg.parse(
+                "<!DOCTYPE svg [<!ENTITY example SYSTEM 'file:///not-used'>]>" + GOOD_SVG));
+        assertThrows(IOException.class, () -> SafeSvg.parse(
+                "<?xml-stylesheet href='external.css'?>" + GOOD_SVG));
+        assertThrows(IOException.class, () -> SafeSvg.parse(GOOD_SVG.replace("www.w3.org", "example.org")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<script/>", "<foreignObject/>", "<animate/>", "<style/>",
+            "<g onload='test'/>", "<g xml:base='https://example.invalid/'/>",
+            "<image href='file:///not-used'/>", "<use href='outside.svg#shape'/>",
+            "<linearGradient xmlns:xlink='http://www.w3.org/1999/xlink' xlink:href='outside.svg#g'/>",
+            "<rect style='fill:red'/>", "<rect fill='url(https://example.invalid/paint)'/>",
+            "<rect stroke='url(data:,test)'/>", "<rect clip-path='URL(file:///not-used)'/>",
+            "<rect fill='u&#114;l(external.svg#gradient)'/>", "<rect fill='u\\72l(other.svg#id)'/>",
+            "<g xmlns='http://example.invalid'/>", "<?xml-stylesheet href='file:///not-used'?>",
+            "<xi:include xmlns:xi='http://www.w3.org/2001/XInclude' href='other.xml'/>"
+    })
+    void rejectsActiveContentAndNonLocalReferences(String element) {
+        String svg = GOOD_SVG.replace("</svg>", element + "</svg>");
+        assertThrows(IOException.class, () -> SafeSvg.parse(svg));
+    }
+
+    @Test
+    void rendererIndependentlyDeniesScriptsAndResources() {
+        var agent = new SvgArtService.StaticPngTranscoder().createUserAgent();
+        var doc = new ParsedURL("https://example.invalid/image.svg");
+        var sameOrigin = new ParsedURL("https://example.invalid/other.svg");
+        assertThrows(SecurityException.class, () -> agent.checkLoadExternalResource(sameOrigin, doc));
+        assertThrows(SecurityException.class, () -> agent.checkLoadExternalResource(new ParsedURL("file:///not-used"), doc));
+        assertThrows(SecurityException.class, () -> agent.checkLoadScript("text/javascript", sameOrigin, doc));
+    }
+
+    @Test
+    void rejectedDocumentIsNeverSavedOrRendered() {
+        var service = new SvgArtService((messages, options) -> "<!DOCTYPE svg>" + GOOD_SVG,
+                new ImageGenProperties(true, "", "", false, 2, 45, 15, 1));
+        assertThrows(IOException.class, () -> service.generate("иконка", "", tempDir, event -> {}));
+        assertFalse(Files.exists(tempDir.resolve("art.svg")));
+        assertFalse(Files.exists(tempDir.resolve("art-preview.png")));
+        assertFalse(Files.exists(tempDir.resolve("art.pdf")));
     }
 
     @Test

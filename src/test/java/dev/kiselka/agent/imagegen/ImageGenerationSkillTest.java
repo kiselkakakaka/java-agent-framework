@@ -38,7 +38,7 @@ class ImageGenerationSkillTest {
         ImageGenPromptService prompts = new ImageGenPromptService(fakeLlm);
         SvgArtService svgService = new SvgArtService(fakeLlm, props);
         ImageGenerationSkill skill = new ImageGenerationSkill(props, events, prompts, svgService,
-                new EngineInstaller(props, new ObjectMapper()), new SdCliEngine(), new MockImageEngine());
+                new EngineInstaller(props), new SdCliEngine(), new MockImageEngine());
 
         SkillContext context = new SkillContext("session-test",
                 "нарисуй рыжего кота-космонавта",

@@ -12,4 +12,9 @@ public record InjectionGuardProperties(
         boolean llmCheck,
         double llmThreshold
 ) {
+    public InjectionGuardProperties {
+        if (!Double.isFinite(llmThreshold) || llmThreshold < 0 || llmThreshold > 1) {
+            throw new IllegalArgumentException("agent.guard.llm-threshold должен быть в диапазоне [0, 1]");
+        }
+    }
 }

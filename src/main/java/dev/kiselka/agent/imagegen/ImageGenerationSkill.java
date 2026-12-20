@@ -172,7 +172,7 @@ public class ImageGenerationSkill implements Skill {
             image = result.image();
             measuredPerStep = result.measuredSecondsPerStep();
         } else {
-            Path cli = installer.ensureEngine(progress::accept);
+            var archive = installer.ensureEngine(progress::accept);
             Path modelDir = installer.ensureModelFiles(kit, progress::accept);
             // Лестница разрешения: Z-Image в sd.cpp умирает на крупных картинках
             // (leejet/stable-diffusion.cpp#2304 — чем больше размер, тем раньше падает
@@ -189,9 +189,9 @@ public class ImageGenerationSkill implements Skill {
                                     + " — пробую " + attempt[0] + "×" + attempt[1]
                                     + " (картинка будет чуть меньше)")));
                 }
-                try {
-                    var result = engine.generate(cli, kit, modelDir, prompt, attempt[0], attempt[1], seed,
-                            workDir, props.generationTimeoutMinutes(), progress::accept);
+                try (var installed = archive.unpack(props.resolveModelsDir())) {
+                    var result = engine.generate(installed.cli(), kit, modelDir, prompt,
+                            attempt[0], attempt[1], seed, workDir, props.generationTimeoutMinutes(), progress::accept);
                     image = result.image();
                     measuredPerStep = result.measuredSecondsPerStep();
                     size = attempt;

@@ -1,7 +1,6 @@
 package dev.kiselka.agent.router;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dev.kiselka.agent.guard.GuardVerdict;
 import dev.kiselka.agent.guard.InjectionGuard;
 import dev.kiselka.agent.llm.ChatMessage;
 import dev.kiselka.agent.llm.LlmClient;
@@ -63,13 +62,14 @@ public class SkillRouter {
     }
 
     public RoutingDecision route(String userMessage, List<ChatMessage> history) {
-        GuardVerdict verdict = guard.check(userMessage);
-        if (verdict.blocked()) {
-            log.warn("Сообщение остановлено guard'ом [{}: {}, источник: {}]",
-                    verdict.category(), verdict.matched(), verdict.source());
-            return RoutingDecision.BLOCKED;
-        }
+        return guard.screen(userMessage)
+                .map(checked -> routeChecked(checked, history))
+                .orElse(RoutingDecision.BLOCKED);
+    }
 
+    /** Оркестратор уже проверил сообщение на входе (до записи в память и уточнений). */
+    public RoutingDecision routeChecked(InjectionGuard.CheckedMessage checked, List<ChatMessage> history) {
+        String userMessage = checked.text();
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(ChatMessage.system(SYSTEM_PROMPT.formatted(registry.describeForRouter())));
         messages.addAll(trimHistory(history));
