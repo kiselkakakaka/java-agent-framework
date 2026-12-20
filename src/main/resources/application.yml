@@ -2,6 +2,10 @@ server:
   port: 8080
 
 spring:
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
   datasource:
     # PostgreSQL: параметры через переменные окружения (см. README, секция «PostgreSQL»)
     url: ${POSTGRES_URL:jdbc:postgresql://localhost:5432/agent_db}
@@ -12,6 +16,10 @@ spring:
     change-log: classpath:db/changelog/db.changelog-master.xml
 
 agent:
+  workspace:
+    # Включать только при согласии на передачу личных данных выбранному провайдеру.
+    allow-remote-model: ${AGENT_WORKSPACE_ALLOW_REMOTE_MODEL:false}
+
   # Промпт обычного ассистента — работает, когда роутер не нашёл подходящий навык
   assistant:
     system-prompt: "Ты — полезный AI-ассистент. Отвечай кратко, по делу и на русском языке."

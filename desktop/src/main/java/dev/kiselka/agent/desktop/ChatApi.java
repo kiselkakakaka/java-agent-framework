@@ -10,6 +10,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +30,10 @@ public class ChatApi {
     private final ObjectMapper mapper = new ObjectMapper();
     private final String baseUrl;
 
-    public ChatApi(String baseUrl) {
+    private final String profileKey;
+
+    public ChatApi(String baseUrl, String profileKey) {
+        this.profileKey = profileKey;
         String trimmed = baseUrl.trim();
         this.baseUrl = trimmed.endsWith("/")
                 ? trimmed.substring(0, trimmed.length() - 1)
@@ -57,6 +63,7 @@ public class ChatApi {
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/chat"))
+                .header("X-Workspace-Key", profileKey)
                 // генерация изображений в первый запуск качает ~7 ГБ весов:
                 // даём полчаса, чтобы не оборвать длинную операцию
                 .timeout(Duration.ofMinutes(30))
@@ -97,8 +104,9 @@ public class ChatApi {
      * (этап, шаги, ETA, превью-картинка) отдаётся в onEvent.
      */
     public void streamProgress(String sessionId, Consumer<Map<String, Object>> onEvent) throws Exception {
+        String streamId = request("/workspace?sessionId=" + sessionId, "GET").path("streamId").asText();
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl + "/imagegen/stream?sessionId=" + sessionId))
+                .uri(URI.create(baseUrl + "/imagegen/stream?sessionId=" + streamId))
                 .header("Accept", "text/event-stream")
                 .GET()
                 .build();
@@ -122,6 +130,43 @@ public class ChatApi {
                 }
             }
         }
+    }
+
+    private JsonNode request(String path, String method) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .header("X-Workspace-Key", profileKey).timeout(Duration.ofSeconds(15))
+                .method(method, HttpRequest.BodyPublishers.noBody()).build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) throw new IllegalStateException(describeBackendError(response));
+        return mapper.readTree(response.body());
+    }
+
+    public JsonNode runs() throws Exception {
+        return request("/workspace/runs", "GET");
+    }
+
+    public void seen(long id) throws Exception {
+        request("/workspace/runs/" + id + "/seen", "POST");
+    }
+
+    public String upload(Path path) throws Exception {
+        if (!Files.isRegularFile(path) || Files.size(path) > 10 * 1024 * 1024) {
+            throw new IllegalArgumentException("Выберите файл до 10 МБ");
+        }
+        String boundary = "Kiselka" + UUID.randomUUID();
+        String name = path.getFileName().toString().replaceAll("[\\p{Cntrl}\"\\\\]", "_");
+        String prefix = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\""
+                + name + "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+        var body = HttpRequest.BodyPublishers.concat(HttpRequest.BodyPublishers.ofString(prefix),
+                HttpRequest.BodyPublishers.ofFile(path), HttpRequest.BodyPublishers.ofString("\r\n--" + boundary + "--\r\n"));
+        var request = HttpRequest.newBuilder(URI.create(baseUrl + "/workspace/files"))
+                .header("X-Workspace-Key", profileKey).header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .timeout(Duration.ofMinutes(2)).POST(body).build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) throw new IllegalStateException(describeBackendError(response));
+        String id = mapper.readTree(response.body()).path("id").asText();
+        return "Добавлен документ №" + id + " · " + name + "\nНапишите «Перескажи документ " + id
+                + "» или «По документу " + id + ": какие сроки?»";
     }
 
     /** Список навыков агента: GET /api/skills — для кнопки «Навыки» и окна «что ты умеешь». */

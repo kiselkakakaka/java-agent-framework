@@ -8,8 +8,13 @@ import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JFrame;
+import javax.swing.JFileChooser;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.JLabel;
+import javax.swing.JMenuItem;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextPane;
@@ -85,7 +90,7 @@ public class ChatApp {
 
     private final List<Msg> history = new ArrayList<>();
     private final ChatApi api;
-    private final String sessionId;
+    private String sessionId;
     private final ProgressCard progressCard = new ProgressCard();
     private Thread progressThread;
 
@@ -112,7 +117,7 @@ public class ChatApp {
         // Единый размер шрифта: на macOS FlatLaf берёт системный шрифт (SF Pro)
         UIManager.put("defaultFont", new Font(Font.SANS_SERIF, Font.PLAIN, 13));
         String backend = System.getenv().getOrDefault("AGENT_BACKEND_URL", "http://localhost:8080/api");
-        SwingUtilities.invokeLater(() -> new ChatApp(new ChatApi(backend), loadSessionId()).show());
+        SwingUtilities.invokeLater(() -> new ChatApp(new ChatApi(backend, loadId("profile")), loadId("session")).show());
     }
 
     private void show() {
@@ -134,6 +139,7 @@ public class ChatApp {
                         + "«настрой утреннюю газету» или «напечатай газету сейчас».", null));
         renderChat();
         startHealthWatch();
+        watchRuns();
 
         frame.setLocationRelativeTo(null);
         frame.setVisible(true);
@@ -160,6 +166,39 @@ public class ChatApp {
 
         JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         right.setOpaque(false);
+        JButton file = chipButton("Файл");
+        file.addActionListener(e -> upload());
+        right.add(file);
+        JButton personal = chipButton("Личное");
+        JPopupMenu menu = new JPopupMenu();
+        for (String command : List.of("Моя память", "Мои документы", "Мои задачи", "Результаты задач", "Личный раздел")) {
+            JMenuItem item = new JMenuItem(command.equals("Личный раздел") ? "Примеры команд" : command);
+            item.addActionListener(e -> {
+                if (busy) return;
+                String draft = input.getText();
+                input.setText(command);
+                send();
+                input.setText(draft);
+            });
+            menu.add(item);
+        }
+        menu.addSeparator();
+        JMenuItem restart = new JMenuItem("Новый диалог");
+        restart.addActionListener(e -> {
+            if (busy || JOptionPane.showConfirmDialog(frame,
+                    "Начать новый диалог? Память, документы и задания сохранятся.",
+                    "Новый диалог", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+            sessionId = newId("session");
+            history.clear();
+            showChips(List.of());
+            renderChat();
+            input.requestFocusInWindow();
+        });
+        menu.add(restart);
+        personal.addActionListener(e -> {
+            if (!busy) menu.show(personal, 0, personal.getHeight());
+        });
+        right.add(personal);
         JButton skillsButton = chipButton("Навыки");
         skillsButton.addActionListener(e -> showSkills());
         right.add(skillsButton);
@@ -179,6 +218,56 @@ public class ChatApp {
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.getVerticalScrollBar().setUnitIncrement(18);
         return scroll;
+    }
+
+    private void upload() {
+        if (busy) return;
+        var chooser = new JFileChooser();
+        chooser.setFileFilter(new FileNameExtensionFilter("Документы до 10 МБ",
+                "pdf", "docx", "xlsx", "md", "txt", "csv"));
+        if (chooser.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) return;
+        Path file = chooser.getSelectedFile().toPath();
+        setBusy(true);
+        new SwingWorker<String, Void>() {
+            protected String doInBackground() throws Exception { return api.upload(file); }
+            protected void done() {
+                try {
+                    history.add(new Msg("agent", get(), "Документы"));
+                } catch (Exception e) {
+                    var cause = e.getCause() == null ? e : e.getCause();
+                    history.add(new Msg("error", "Не удалось загрузить файл. " + cause.getMessage(), null));
+                }
+                renderChat();
+                setBusy(false);
+            }
+        }.execute();
+    }
+
+    private void watchRuns() {
+        Thread.startVirtualThread(() -> {
+            var shown = new java.util.HashSet<Long>();
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    for (var run : api.runs()) {
+                        if (run.path("seen").asBoolean() || !run.path("finished").isNumber()) continue;
+                        long id = run.path("id").asLong();
+                        if (shown.add(id)) {
+                            String message = run.path("task").asText() + "\n" + run.path("result").asText();
+                            SwingUtilities.invokeAndWait(() -> {
+                                history.add(new Msg("agent", message, "Задача №" + run.path("jobId").asLong()));
+                                renderChat();
+                            });
+                        }
+                        api.seen(id);
+                    }
+                } catch (InterruptedException stopped) {
+                    return;
+                } catch (Exception unavailable) {
+                    // Бэкенд может ещё запускаться. Повторим опрос после паузы.
+                }
+                try { Thread.sleep(10_000); } catch (InterruptedException stopped) { return; }
+            }
+        });
     }
 
     private JPanel buildBottom() {
@@ -569,7 +658,7 @@ public class ChatApp {
         return "start-agent.sh";
     }
 
-    /** Чипы-подсказки: клик по чипу сразу отправляет его текст как сообщение. */
+    /** Пользователь подтверждает отправку подсказки после просмотра. */
     private void showChips(List<String> suggestions) {
         chipsPanel.removeAll();
         for (String suggestion : suggestions) {
@@ -579,7 +668,7 @@ public class ChatApp {
             JButton chip = chipButton(suggestion);
             chip.addActionListener(e -> {
                 input.setText(suggestion);
-                send();
+                input.requestFocusInWindow();
             });
             chipsPanel.add(chip);
         }
@@ -625,13 +714,13 @@ public class ChatApp {
     // ── Сессия ───────────────────────────────────────────────────────────────
 
     /** sessionId сохраняется в ~/.kiselka-agent: история диалога переживает перезапуск. */
-    private static String loadSessionId() {
-        Path file = Path.of(System.getProperty("user.home"), ".kiselka-agent", "session.properties");
+    private static String loadId(String kind) {
+        Path file = Path.of(System.getProperty("user.home"), ".kiselka-agent", kind + ".properties");
         Properties props = new Properties();
         if (Files.exists(file)) {
             try (InputStream in = Files.newInputStream(file)) {
                 props.load(in);
-                String stored = props.getProperty("sessionId");
+                String stored = props.getProperty(kind + "Id");
                 if (stored != null && !stored.isBlank()) {
                     return stored;
                 }
@@ -639,10 +728,24 @@ public class ChatApp {
                 // пересоздадим ниже
             }
         }
+        return newId(kind);
+    }
+
+    private static String newId(String kind) {
+        Path file = Path.of(System.getProperty("user.home"), ".kiselka-agent", kind + ".properties");
+        Properties props = new Properties();
         String created = UUID.randomUUID().toString();
         try {
             Files.createDirectories(file.getParent());
-            props.setProperty("sessionId", created);
+            if (Files.getFileStore(file.getParent()).supportsFileAttributeView("posix")) {
+                var permissions = java.nio.file.attribute.PosixFilePermissions.fromString("rw-------");
+                if (Files.notExists(file)) {
+                    Files.createFile(file, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(permissions));
+                } else {
+                    Files.setPosixFilePermissions(file, permissions);
+                }
+            }
+            props.setProperty(kind + "Id", created);
             try (OutputStream out = Files.newOutputStream(file)) {
                 props.store(out, "Kiselka Agent desktop session");
             }

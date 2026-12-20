@@ -26,10 +26,28 @@ public class ApiExceptionHandler {
                 .body(Map.of("error", "LLM недоступна: " + e.getMessage()));
     }
 
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> invalid(IllegalArgumentException e) {
+        return ResponseEntity.badRequest().body(Map.of("error", String.valueOf(e.getMessage())));
+    }
+
+    @ExceptionHandler(org.springframework.dao.DuplicateKeyException.class)
+    public ResponseEntity<Map<String, String>> duplicate() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Такая запись уже есть"));
+    }
+
+    @ExceptionHandler({org.springframework.web.bind.ServletRequestBindingException.class,
+            org.springframework.http.converter.HttpMessageNotReadableException.class,
+            org.springframework.web.bind.MethodArgumentNotValidException.class,
+            org.springframework.web.multipart.MultipartException.class})
+    public ResponseEntity<Map<String, String>> badRequest() {
+        return ResponseEntity.badRequest().body(Map.of("error", "Проверьте параметры, ключ профиля и размер файла (до 10 МБ)"));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, String>> onUnexpected(Exception e) {
-        log.error("Неожиданная ошибка", e);
+        log.error("Неожиданная ошибка API ({})", e.getClass().getSimpleName());
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(Map.of("error", "Внутренняя ошибка агента: " + e.getMessage()));
+                .body(Map.of("error", "Внутренняя ошибка агента"));
     }
 }

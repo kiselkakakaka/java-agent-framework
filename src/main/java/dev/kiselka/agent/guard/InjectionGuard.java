@@ -63,6 +63,11 @@ public class InjectionGuard {
 
     /** Проверка сообщения пользователя: блокировать или пропустить дальше по конвейеру. */
     public GuardVerdict check(String userMessage) {
+        return check(userMessage, true);
+    }
+
+    /** Для приватного ввода можно запретить вызов удалённого классификатора. */
+    public GuardVerdict check(String userMessage, boolean allowClassifier) {
         if (!props.enabled()) {
             return GuardVerdict.allow();
         }
@@ -81,7 +86,9 @@ public class InjectionGuard {
                 suspicious = rule.category();
             }
         }
-        return suspicious == null ? GuardVerdict.allow() : escalate(raw, suspicious);
+        if (suspicious == null) return GuardVerdict.allow();
+        return allowClassifier ? escalate(raw, suspicious)
+                : GuardVerdict.block(suspicious, "Приватный ввод", "patterns");
     }
 
     private GuardVerdict escalate(String raw, String category) {
