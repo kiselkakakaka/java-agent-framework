@@ -1,0 +1,35 @@
+#tools,.topline,#workspace form,.actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#tools {padding:14px 18px;border-bottom:1px solid var(--border)}
+#tools button,#workspace button,#workspace input,#workspace select {
+  font:inherit;font-size:.86rem;background:var(--panel);color:var(--text);border:1px solid var(--border);
+  padding:9px 12px;border-radius:8px;min-width:0;max-width:100%;color-scheme:dark
+}
+#tools button,#workspace button {cursor:pointer}
+#tools button:hover,#workspace button:hover {border-color:var(--accent);color:var(--accent)}
+#tools #restart {margin-left:auto;color:var(--accent)}
+#workspace {width:min(640px,95vw);max-height:88dvh;overflow:auto;box-sizing:border-box;margin:auto;padding:20px;
+  background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:16px;box-shadow:0 12px 64px #0007}
+#workspace::backdrop {background:#020814a8}
+.topline {justify-content:space-between}
+#workspace h2 {font-size:1.26rem}
+#workspace p,#workspace small {color:var(--muted);font-size:.84rem;line-height:1.5;margin:12px 0}
+#workspace #privacy {border-top:1px solid var(--border);padding-top:12px;margin-bottom:0}
+#workspace form {margin:16px 0}
+#workspace input,#workspace select {background:var(--bg);flex:1 1 120px}
+#workspace #task,#workspace #scope {flex-basis:100%}
+#workspace #fact,#workspace #question {flex:1 1 160px}
+#workspace form button {color:white;background:#238636;border:0}
+#workspace .entry,#response:not(:empty) {margin:10px 0;padding:14px;border:1px solid var(--border);
+  background:var(--bg);border-radius:10px;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.5;font-size:.92rem}
+#workspace .actions {margin-top:10px}
+#workspace .actions button {padding:6px 10px;font-size:.8rem}
+#workspace .danger {color:var(--err);margin-left:auto}
+#workspace details {font-size:.85rem;margin-top:8px;color:var(--muted)}
+#workspace summary {cursor:pointer;color:var(--accent)}
+#workspace #dropbox {display:block;text-align:center;border:1px dashed var(--muted);border-radius:10px;
+  margin:12px 0;padding:16px;cursor:pointer;color:var(--accent)}
+#workspace #document {display:block;margin:10px auto 0}
+#workspace #notice {font-size:.88rem;color:var(--warn);margin-top:8px;overflow-wrap:anywhere}
+#workspace [hidden] {display:none}
+@media(max-width:600px){#tools{padding:10px;gap:6px}#tools button{padding:7px 8px;font-size:.8rem}
+#workspace{padding:14px}.inputrow textarea{min-width:0}}

@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Java Agent Framework</title>
+<title>Kiselka Agent</title>
+<link rel="stylesheet" href="/workspace.css">
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --border: #30363d;
@@ -111,8 +112,8 @@
 <header>
   <span class="dot" id="status"></span>
   <div>
-    <h1>Java Agent Framework</h1>
-    <div class="sub">роутинг навыков и парсинг аргументов — через LLM</div>
+    <h1>Kiselka Agent</h1>
+    <div class="sub">Персональный помощник</div>
   </div>
   <button id="toggle">Навыки</button>
 </header>
@@ -122,12 +123,17 @@
     <div id="skills"><div class="skill"><div class="desc">Загрузка…</div></div></div>
   </aside>
   <main>
+    <nav id="tools" aria-label="Личное пространство">
+      <button data-panel="facts">Память</button><button data-panel="files">Документы</button>
+      <button data-panel="jobs">Задачи</button><button data-panel="runs">Результаты</button>
+      <button id="restart">Новый чат</button>
+    </nav>
     <div id="messages"></div>
     <div class="chips" id="chips">
       <button data-fill="Который сейчас час?">Который час?</button>
-      <button data-fill="Повтори: привет, мир">Echo-демо</button>
-      <button data-fill="Оформи демо-заявку">Дозапрос-демо</button>
-      <button data-fill="Перескажи: вставь сюда длинный текст — навык summarize сделает выжимку в 3–5 пунктах">Summarize-демо</button>
+      <button data-fill="Запомни: ">Запомнить</button>
+      <button data-fill="Напомни через 10 минут сделать перерыв">Напомнить</button>
+      <button data-fill="Личный раздел">Примеры команд</button>
     </div>
     <div class="inputrow">
       <textarea id="input" placeholder="Спроси что-нибудь… (Enter — отправить)"></textarea>
@@ -135,12 +141,57 @@
     </div>
   </main>
 </div>
+<dialog id="workspace">
+  <div class="topline"><h2 id="panelTitle"></h2><button id="closePanel" aria-label="Закрыть">✕</button></div>
+  <div id="notice" role="status"></div>
+  <section id="facts" hidden>
+    <p>Память сохраняется между чатами в этом браузере. Добавляйте только то, что хотите сохранить.</p>
+    <form id="factForm"><input id="fact" maxlength="500" required placeholder="Например, я предпочитаю короткие ответы" aria-label="Новый факт"><button>Запомнить</button></form>
+    <div id="factsList"></div>
+  </section>
+  <section id="files" hidden>
+    <p>PDF с текстом, DOCX, XLSX, TXT, CSV или MD до 10 МБ. Сохраняется извлечённый текст.</p>
+    <label id="dropbox">Выберите файл или перетащите сюда<input id="document" type="file" accept=".pdf,.docx,.xlsx,.txt,.csv,.md"></label>
+    <form id="askForm">
+      <select id="scope" aria-label="Область поиска"></select>
+      <input id="question" maxlength="500" required placeholder="Что найти в документах?" aria-label="Вопрос">
+      <button>Найти</button>
+    </form>
+    <div id="response" aria-live="polite"></div><div id="filesList"></div>
+  </section>
+  <section id="jobs" hidden>
+    <p>Запуски выполняются, пока работает сервер. Результаты появятся в чате.</p>
+    <form id="jobForm">
+      <select id="trigger" aria-label="Когда запускать">
+        <option value="daily">Каждый день</option><option value="weekdays">По будням</option>
+        <option value="weekly">Раз в неделю</option><option value="once">Один раз</option>
+        <option value="upload">При загрузке файла</option><option value="custom">Свой cron</option>
+      </select>
+      <select id="weekday" aria-label="День недели" hidden>
+        <option value="1">Понедельник</option><option value="2">Вторник</option><option value="3">Среда</option>
+        <option value="4">Четверг</option><option value="5">Пятница</option><option value="6">Суббота</option><option value="7">Воскресенье</option>
+      </select>
+      <input type="time" id="time" value="09:00" aria-label="Время">
+      <input type="datetime-local" id="once" aria-label="Дата и время" hidden>
+      <input id="cron" placeholder="0 30 9 * * MON-FRI" aria-label="Cron, шесть полей" hidden>
+      <select id="action" aria-label="Действие">
+        <option value="REMINDER">Напомнить</option><option value="PROMPT">Задание ИИ</option>
+        <option value="SEARCH">Поиск по документам</option>
+      </select>
+      <input id="task" required maxlength="500" placeholder="О чём напомнить?" aria-label="Текст задания">
+      <button>Создать</button>
+    </form>
+    <div id="jobsList"></div>
+  </section>
+  <section id="runs" hidden><div id="runsList"></div></section>
+  <p id="privacy"></p>
+</dialog>
 <script>
   const sessionId = localStorage.getItem('agent-session')
     || (localStorage.setItem('agent-session', crypto.randomUUID()),
         localStorage.getItem('agent-session'));
   const $ = id => document.getElementById(id);
-  const messages = $('messages'), input = $('input'), send = $('send');
+  const messages = $('messages'), input = $('input'), sendButton = $('send');
 
   fetch('/api/skills')
     .then(r => r.json())
@@ -176,7 +227,7 @@
     const type = meta.skillType
       || (meta.clarified ? 'уточнение' : (meta.cancelled ? 'отмена' : ''));
     const typePart = type ? ` (${type})` : '';
-    div.innerHTML = `<b>${meta.skill}</b>${typePart}${conf}${args} · ${meta.durationMs} мс`;
+    div.textContent = `${meta.skill}${typePart}${conf}${args} · ${meta.durationMs} мс`;
     messages.appendChild(div);
     messages.scrollTop = messages.scrollHeight;
   }
@@ -188,7 +239,7 @@
     suggestions.forEach(s => {
       const b = document.createElement('button');
       b.textContent = s;
-      b.onclick = () => { input.value = s; send(); };
+      b.onclick = () => { input.value = s; input.focus(); };
       row.appendChild(b);
     });
     messages.appendChild(row);
@@ -197,9 +248,9 @@
 
   async function send() {
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || sendButton.disabled) return;
     input.value = ''; input.style.height = 'auto';
-    send.disabled = true;
+    sendButton.disabled = true;
     bubble('user', text);
     const typing = document.createElement('div');
     typing.className = 'typing'; typing.textContent = 'агент думает…';
@@ -208,7 +259,7 @@
     try {
       const resp = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...profileHeaders },
         body: JSON.stringify({ sessionId, message: text })
       });
       const data = await resp.json();
@@ -228,7 +279,7 @@
       progressEl = null;
       bubble('agent error', 'Агент недоступен: ' + e.message);
     } finally {
-      send.disabled = false;
+      sendButton.disabled = false;
       input.focus();
     }
   }
@@ -237,7 +288,8 @@
   // Пока POST /api/chat выполняет навык, бэкенд стримит события: этап, шаги
   // диффузии, ETA и промежуточные превью — картинка «проявляется» в чате.
   let progressEl = null;
-  const source = new EventSource('/api/imagegen/stream?sessionId=' + encodeURIComponent(sessionId));
+  function subscribe(streamId) {
+  const source = new EventSource('/api/imagegen/stream?sessionId=' + encodeURIComponent(streamId));
   source.addEventListener('progress', e => {
     let ev;
     try { ev = JSON.parse(e.data); } catch { return; }
@@ -254,6 +306,8 @@
        ${isPreview && ev.dataUrl ? `<img src="${ev.dataUrl}" alt="превью">` : ''}`;
     messages.scrollTop = messages.scrollHeight;
   });
+
+  }
 
   function escapeHtml(text) {
     const div = document.createElement('div');
@@ -280,7 +334,7 @@
     }
   }
 
-  send.onclick = send;
+  sendButton.onclick = send;
   input.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
   });
@@ -292,5 +346,6 @@
     b.onclick = () => { input.value = b.dataset.fill; input.focus(); });
   $('toggle').onclick = () => $('sidebar').classList.toggle('open');
 </script>
+<script src="/workspace.js"></script>
 </body>
 </html>

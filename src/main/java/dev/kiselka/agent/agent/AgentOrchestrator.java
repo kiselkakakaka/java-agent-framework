@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Конвейер обработки одного сообщения с циклом уточнения:
@@ -88,6 +89,10 @@ public class AgentOrchestrator {
     }
 
     public AgentAnswer handle(String sessionId, String userMessage) {
+        return handle(sessionId, userMessage, () -> "");
+    }
+
+    public AgentAnswer handle(String sessionId, String userMessage, Supplier<String> facts) {
         long start = System.currentTimeMillis();
         // Проверяем до записи в память и до возобновления уточнений.
         var checked = guard.screen(userMessage);
@@ -107,8 +112,8 @@ public class AgentOrchestrator {
                     ? Optional.empty()
                     : clarifyStore.get(sessionId);
             answer = pending
-                    .map(p -> resumePending(p, sessionId, userMessage, history, start))
-                    .orElseGet(() -> routeNew(sessionId, checked.orElseThrow(), history, start));
+                    .map(p -> resumePending(p, sessionId, userMessage, history, start, facts))
+                    .orElseGet(() -> routeNew(sessionId, checked.orElseThrow(), history, start, facts));
         } catch (LlmException e) {
             log.warn("LLM недоступна: {}", e.getMessage());
             answer = new AgentAnswer("LLM сейчас недоступна: " + e.getMessage(),
@@ -170,18 +175,18 @@ public class AgentOrchestrator {
     }
 
     private AgentAnswer routeNew(String sessionId, InjectionGuard.CheckedMessage checked,
-                                 List<ChatMessage> history, long start) {
+                                 List<ChatMessage> history, long start, Supplier<String> facts) {
         String userMessage = checked.text();
         RoutingDecision decision = router.routeChecked(checked, history);
         if (decision.isNone()) {
-            String answer = directAnswer(history);
+            String answer = directAnswer(history, facts);
             return new AgentAnswer(answer, AgentAnswer.Meta.assistant(
                     decision.confidence(), suggestions.suggest(userMessage, answer), elapsed(start)));
         }
         Skill skill = registry.byName(decision.skill()).orElse(null);
         if (skill == null) {
             log.warn("Роутер выбрал '{}', но навыка нет в реестре — отвечаю как ассистент", decision.skill());
-            String answer = directAnswer(history);
+            String answer = directAnswer(history, facts);
             return new AgentAnswer(answer, AgentAnswer.Meta.assistant(
                     decision.confidence(), suggestions.suggest(userMessage, answer), elapsed(start)));
         }
@@ -190,7 +195,7 @@ public class AgentOrchestrator {
 
     /** Продолжение незавершённого сбора данных: ответ пользователя докапывает параметры. */
     private AgentAnswer resumePending(PendingClarification pending, String sessionId, String userMessage,
-                                      List<ChatMessage> history, long start) {
+                                      List<ChatMessage> history, long start, Supplier<String> facts) {
         if (isCancelRequest(userMessage)) {
             clarifyClear(sessionId);
             log.info("Пользователь отменил уточнение по '{}'", pending.skillName());
@@ -204,7 +209,7 @@ public class AgentOrchestrator {
         if (skill == null) {
             log.warn("Навык '{}' пропал из реестра во время уточнения — отдаю запрос ассистенту", pending.skillName());
             clarifyClear(sessionId);
-            String answer = directAnswer(history);
+            String answer = directAnswer(history, facts);
             return new AgentAnswer(answer, AgentAnswer.Meta.assistant(
                     null, suggestions.suggest(userMessage, answer), elapsed(start)));
         }
@@ -289,6 +294,9 @@ public class AgentOrchestrator {
             assistantPrompt = assistantProps.systemPrompt()
                     + "\n\nТы — голос агента Kiselka. У агента есть набор навыков, их реестр:\n"
                     + registry.describeForRouter()
+                    + "\nВ личном разделе есть команды «Моя память», «Мои документы», «Мои задачи». "
+                    + "Для справки предложи написать «Личный раздел». Не утверждай, что изменил память, "
+                    + "прочитал файл или создал задачу, если ответ формируешь в обычном диалоге."
                     + "\nПравила ответов:\n"
                     + "- Если пользователь спрашивает, что ты умеешь, какие у тебя навыки или функции — "
                     + "перечисли навыки из реестра выше (название — суть в одну строку) и предложи попробовать.\n"
@@ -301,9 +309,13 @@ public class AgentOrchestrator {
         return assistantPrompt;
     }
 
-    private String directAnswer(List<ChatMessage> history) {
+    private String directAnswer(List<ChatMessage> history, Supplier<String> facts) {
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(ChatMessage.system(assistantSystemPrompt()));
+        String context = facts.get();
+        if (!context.isBlank()) {
+            messages.add(ChatMessage.user(context));
+        }
         messages.addAll(history);
         return llm.complete(messages, LlmOptions.of(0.3));
     }
