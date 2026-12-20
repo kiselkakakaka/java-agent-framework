@@ -3,27 +3,28 @@ package dev.kiselka.agent.imagegen;
 import dev.kiselka.agent.llm.ChatMessage;
 import dev.kiselka.agent.llm.LlmClient;
 import dev.kiselka.agent.llm.LlmOptions;
+import org.apache.batik.bridge.ExternalResourceSecurity;
+import org.apache.batik.bridge.NoLoadExternalResourceSecurity;
+import org.apache.batik.bridge.NoLoadScriptSecurity;
+import org.apache.batik.bridge.ScriptSecurity;
+import org.apache.batik.bridge.UserAgent;
 import org.apache.batik.transcoder.TranscoderInput;
 import org.apache.batik.transcoder.TranscoderOutput;
 import org.apache.batik.transcoder.image.PNGTranscoder;
+import org.apache.batik.util.ParsedURL;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
-import org.apache.batik.transcoder.SVGAbstractTranscoder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.w3c.dom.Document;
-import org.w3c.dom.Element;
 
 import javax.imageio.ImageIO;
-import javax.xml.XMLConstants;
-import javax.xml.parsers.DocumentBuilderFactory;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -51,7 +52,9 @@ public class SvgArtService {
             Жёсткие правила:
             - Только SVG 1.1: корневой тег <svg xmlns="http://www.w3.org/2000/svg" width="..." height="..." viewBox="...">.
             - Разрешены: rect, circle, ellipse, path, polygon, polyline, line, g, defs,
-              linearGradient, radialGradient, text, tspan, use, clipPath, атрибут transform.
+              linearGradient, radialGradient, stop, text, tspan, clipPath, атрибут transform.
+            - Ссылки только внутри документа через url(#id) для fill, stroke или clip-path.
+            - Без DTD, use, href, style и обработчиков событий.
             - Запрещены: внешние ссылки, <image>, <script>, @font-face, CSS-классы, rgba() —
               цвет задавай fill="#rrggbb" и fill-opacity="0..1".
             - Размер по смыслу: иконка/логотип — 512x512, постер/открытка — 1200x630, схема — 1000x700.
@@ -103,14 +106,16 @@ public class SvgArtService {
             String raw = llm.complete(messages, LlmOptions.of(0.4));
 
             String svg = extractSvg(raw);
-            String error = validate(svg);
-            if (error != null) {
-                log.info("SVG-попытка {} отбита: {}", attempts, error);
-                feedback = error;
+            Document document;
+            try {
+                document = SafeSvg.parse(svg);
+            } catch (IOException e) {
+                log.info("SVG-попытка {} отбита: {}", attempts, e.getMessage());
+                feedback = e.getMessage();
                 continue;
             }
             Files.writeString(svgFile, svg, StandardCharsets.UTF_8);
-            Path preview = renderPreview(svgFile, workDir.resolve("art-preview.png"));
+            Path preview = renderPreview(document, workDir.resolve("art-preview.png"));
             Path pdf = buildPdf(preview, workDir.resolve("art.pdf"));
             log.info("SVG готов за {} попыток: {}", attempts, svgFile);
             return new SvgArtResult(svgFile, preview, pdf, attempts);
@@ -127,6 +132,10 @@ public class SvgArtService {
             return "";
         }
         String text = raw.replaceAll("```+(svg|xml)?", "").strip();
+        // Не отбрасываем опасный пролог вместе с текстом вокруг рисунка.
+        if (text.contains("<!DOCTYPE") || text.contains("<?xml-stylesheet")) {
+            return "";
+        }
         int start = text.indexOf("<svg");
         int end = text.lastIndexOf("</svg>");
         if (start < 0 || end < 0 || end <= start) {
@@ -135,40 +144,38 @@ public class SvgArtService {
         return text.substring(start, end + "</svg>".length()).strip();
     }
 
-    /** null — SVG корректен; иначе человекочитаемая причина отбоя. */
-    static String validate(String svg) {
-        if (svg == null || svg.isBlank() || !svg.contains("<svg")) {
-            return "нет SVG-документа в ответе";
+    // ── Рендер и PDF ─────────────────────────────────────────────────────────
+
+    static final class StaticPngTranscoder extends PNGTranscoder {
+        StaticPngTranscoder() {
+            addTranscodingHint(KEY_EXECUTE_ONLOAD, Boolean.FALSE);
+            addTranscodingHint(KEY_ALLOWED_SCRIPT_TYPES, "");
+            addTranscodingHint(KEY_ALLOW_EXTERNAL_RESOURCES, Boolean.FALSE);
+            addTranscodingHint(KEY_WIDTH, 900f);
+            addTranscodingHint(KEY_MAX_HEIGHT, 4096f);
         }
-        try {
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            // XXE-защита: внешние сущности SVG не нужны
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
-            Document document = factory.newDocumentBuilder()
-                    .parse(new ByteArrayInputStream(svg.getBytes(StandardCharsets.UTF_8)));
-            Element root = document.getDocumentElement();
-            if (!"svg".equals(root.getTagName())) {
-                return "корневой тег — не <svg>";
-            }
-            if (!root.hasAttribute("viewBox") && (!root.hasAttribute("width") || !root.hasAttribute("height"))) {
-                return "не задан viewBox или width/height";
-            }
-            return null;
-        } catch (Exception e) {
-            return "XML не разбирается: " + e.getMessage();
+
+        @Override
+        protected UserAgent createUserAgent() {
+            return new SVGAbstractTranscoderUserAgent() {
+                @Override
+                public ScriptSecurity getScriptSecurity(String type, ParsedURL script, ParsedURL document) {
+                    return new NoLoadScriptSecurity(type);
+                }
+
+                @Override
+                public ExternalResourceSecurity getExternalResourceSecurity(ParsedURL resource, ParsedURL document) {
+                    return new NoLoadExternalResourceSecurity();
+                }
+            };
         }
     }
 
-    // ── Рендер и PDF ─────────────────────────────────────────────────────────
-
-    private static Path renderPreview(Path svgFile, Path pngFile) throws IOException {
-        PNGTranscoder transcoder = new PNGTranscoder();
-        transcoder.addTranscodingHint(SVGAbstractTranscoder.KEY_WIDTH, 900f);
+    private static Path renderPreview(Document document, Path pngFile) throws IOException {
+        var transcoder = new StaticPngTranscoder();
         try (OutputStream out = Files.newOutputStream(pngFile)) {
             try {
-                transcoder.transcode(new TranscoderInput(svgFile.toUri().toString()),
+                transcoder.transcode(new TranscoderInput(document),
                         new TranscoderOutput(out));
             } catch (org.apache.batik.transcoder.TranscoderException e) {
                 throw new IOException("Batik не смог отрисовать SVG: " + e.getMessage(), e);

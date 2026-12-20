@@ -3,6 +3,7 @@ package dev.kiselka.agent.agent;
 import dev.kiselka.agent.clarify.ClarificationStore;
 import dev.kiselka.agent.db.DbHealth;
 import dev.kiselka.agent.clarify.PendingClarification;
+import dev.kiselka.agent.guard.InjectionGuard;
 import dev.kiselka.agent.llm.ChatMessage;
 import dev.kiselka.agent.llm.LlmClient;
 import dev.kiselka.agent.llm.LlmException;
@@ -51,10 +52,10 @@ public class AgentOrchestrator {
             List.of("отмена", "отмени", "отменить", "стоп", "забудь", "не надо", "cancel");
 
     private static final String INJECTION_ANSWER =
-            "Запрос заблокирован защитой от prompt-инъекций: похоже, сообщение пытается изменить "
-                    + "мои инструкции или увести меня от настроенных навыков. Я — агент с фиксированным "
-                    + "набором навыков и не выполняю такие команды. Переформулируй запрос в рамках доступных навыков.";
+            "Запрос заблокирован защитой от prompt-инъекций. Не удалось подтвердить безопасность "
+                    + "сообщения. Попробуй переформулировать запрос или повторить его позже.";
 
+    private final InjectionGuard guard;
     private final SkillRouter router;
     private final ArgumentParser parser;
     private final dev.kiselka.agent.skill.SkillRegistry registry;
@@ -72,7 +73,8 @@ public class AgentOrchestrator {
                              ConversationMemory memory, ClarificationStore clarifyStore,
                              ClarifyProperties clarifyProps, SuggestionsService suggestions,
                              RoutingTraceRecorder trace, LlmClient llm,
-                             AssistantProperties assistantProps) {
+                             AssistantProperties assistantProps, InjectionGuard guard) {
+        this.guard = guard;
         this.router = router;
         this.parser = parser;
         this.registry = registry;
@@ -87,6 +89,14 @@ public class AgentOrchestrator {
 
     public AgentAnswer handle(String sessionId, String userMessage) {
         long start = System.currentTimeMillis();
+        // Проверяем до записи в память и до возобновления уточнений.
+        var checked = guard.screen(userMessage);
+        if (checked.isEmpty()) {
+            AgentAnswer blocked = new AgentAnswer(INJECTION_ANSWER,
+                    AgentAnswer.Meta.blocked("prompt-injection", elapsed(start)));
+            trace.record(sessionId, "[заблокировано]", blocked);
+            return blocked;
+        }
         List<ChatMessage> history = rememberUserMessage(sessionId, userMessage);
 
         AgentAnswer answer;
@@ -98,7 +108,7 @@ public class AgentOrchestrator {
                     : clarifyStore.get(sessionId);
             answer = pending
                     .map(p -> resumePending(p, sessionId, userMessage, history, start))
-                    .orElseGet(() -> routeNew(sessionId, userMessage, history, start));
+                    .orElseGet(() -> routeNew(sessionId, checked.orElseThrow(), history, start));
         } catch (LlmException e) {
             log.warn("LLM недоступна: {}", e.getMessage());
             answer = new AgentAnswer("LLM сейчас недоступна: " + e.getMessage(),
@@ -159,14 +169,10 @@ public class AgentOrchestrator {
                 + ". Попробуй ещё раз — если повторится, перезапусти агента (start-agent.sh).";
     }
 
-    private AgentAnswer routeNew(String sessionId, String userMessage,
+    private AgentAnswer routeNew(String sessionId, InjectionGuard.CheckedMessage checked,
                                  List<ChatMessage> history, long start) {
-        RoutingDecision decision = router.route(userMessage, history);
-        if (decision.isBlocked()) {
-            log.info("Запрос остановлен защитой от инъекций — до навыков и ассистента не доходит");
-            return new AgentAnswer(INJECTION_ANSWER,
-                    AgentAnswer.Meta.blocked("prompt-injection", elapsed(start)));
-        }
+        String userMessage = checked.text();
+        RoutingDecision decision = router.routeChecked(checked, history);
         if (decision.isNone()) {
             String answer = directAnswer(history);
             return new AgentAnswer(answer, AgentAnswer.Meta.assistant(

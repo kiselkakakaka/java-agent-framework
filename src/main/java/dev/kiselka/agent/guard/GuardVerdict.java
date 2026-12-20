@@ -3,7 +3,7 @@ package dev.kiselka.agent.guard;
 /**
  * Вердикт guard'а: блокировать сообщение или пропустить дальше по конвейеру.
  * source — кто вынес решение: "patterns" (детерминированный сканер)
- * или "llm" (классификатор). Попадает в трейс и в ответ пользователю.
+ * или "llm" (классификатор). В трейс уходит только факт блокировки.
  */
 public record GuardVerdict(boolean blocked, String category, String matched, String source) {
 
